@@ -302,3 +302,16 @@ CR2 不在镜像窗口/堆窗口里(比如程序把指针玩飞了、栈溢出�
 - **Shift 是切换键**:其它平台常见 Ctrl+Space;这里为了好按选了 Shift,但代价是**单独按 Shift 会切模式**(组合键照常工作,pressed-with-other-key 不算)。
 - **候选条占用屏幕最底两行**:候选条是『悬浮』画在屏幕最底两行上的(候选一行、拼音回显一行;先存下这两行的像素、画完再还原),正在编辑的那一行落在里面时会整体往上挪一行;但如果页池紧张申请不到 104 KiB 还原缓冲,就会退回旧画法(换行打印候选、选完重画命令行)。
 - **翻页 / 取消都是就地重画**:候选条浮在最底两行,翻页和取消会擦掉重画,不留在屏幕上。
+
+## 12. VMware 上的 VMSVGA 驱动(修了 4 个 bug,花屏仍未解决)(2026-11 加)
+
+`kernel/svga.asm`(VMSVGA 驱动)在 VMware Workstation 17 上其实**从来没初始化成功过**,32 位图形终端(fbterm)只能将就走 legacy VBE 路径。这一轮找到并修掉了 4 个真 bug(都经串口日志验证):
+
+- PCI slot 只扫了 2/4/6,而 VMware 把 `15AD:0405` 放在 `00:0F.0` → 现在扫整条 bus 0。
+- `pci_mk_addr` 会把它的 `ebx` 参数左移 11 位,把 slot 号毁掉 → slot 改放 `esi`,每次调用前重装。
+- 读 PCI command 时用错了偏移(`pci_cur_read` 的 `dl` 还停在 `0x10`,也就是 BAR0),于是把 `BAR0|1` 写进了 command 寄存器,**memory decode 一直没开**。现在会正确设偏移,并且 I/O 和 memory 空间都打开。
+- FIFO 环绕在 `SVGA_MEM_REGS * 4`(>= 4 KiB)处,但 MEM 区只映射了第一页 → `0xF1001000` 缺页;现在映射两页。
+
+修好后驱动报告 `SVGA ok=1`,`FB_OFFSET=0 WIDTH=0x320 HEIGHT=0x258 BPP=0x20`,设备也确实消费 FIFO UPDATE 命令。在 QEMU `-vga vmware` 上,控制台端到端显示正常。
+
+**仍未解决**:在 VMware Workstation 上,显示面似乎只有约 1 MiB,而且起点在 `fb + 0x100000`,所以一帧完整的 800x600x32 会被裁成上面 328 行并整体错位。探针测试(画像素再读屏)证实:画在 `fb + 0x100000` → 屏幕 0..327 行与源数据逐行 1:1,328 行以后纯黑;画在 `fb` → 屏幕第 0 行显示的是源第 327 行。VBE `4F07`(显示起点归零)无效;每次 flush 都推整屏 SVGA UPDATE 也无效。驱动模式本身在前几帧能正确出图(只见到过一次:9 行干净日志),之后会掉回 legacy 路径;下一步可疑对象:执行 `4F02` 之后的 SVGA 寄存器、VBE `ModeInfoBlock`、以及 VGA CRTC 的 display-start 寄存器。**临时绕过**:VirtualBox 上引导 stub 检测到 VBE OEM 字符串 `"VirtualB"` 会回退到 VGA 文本模式;64 位控制台不受影响(它直接画 LFB,正常)。

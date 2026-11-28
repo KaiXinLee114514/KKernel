@@ -177,3 +177,16 @@ The `pci` command lists every device on bus 0, but it's a "viewer", not a full b
 - **Shift is the toggle**: other platforms usually use Ctrl+Space; here Shift was chosen for reachability, at the cost that **pressing Shift alone toggles the mode** (combinations still work; pressed-with-another-key doesn't count).
 - **The candidate bar takes the bottom two screen rows**: it's drawn "floating" over the last two rows (one row of candidates, one row of pinyin echo; the pixels of those two rows are saved first and restored after drawing); if the line being edited falls inside them, everything shifts up one row; but if the page pool is too tight to get the 104 KiB restore buffer, it falls back to the old drawing method (print candidates on a new line, redraw the command line after picking).
 - **Paging/cancel redraw in place**: the bar floats over the bottom two rows; paging and cancelling erase and redraw, leaving nothing behind on screen.
+
+## 12. VMSVGA driver on VMware (four bugs fixed, display still garbled) (added 2026-11)
+
+`kernel/svga.asm` (the VMSVGA driver) never actually initialized on VMware Workstation 17, so the 32-bit graphical console (fbterm) had to live with whatever the legacy VBE path did. Four real bugs were found and fixed (verified with serial logs):
+
+- The PCI slot scan only looked at slots 2/4/6, but VMware puts `15AD:0405` at `00:0F.0` — it now scans the whole bus 0.
+- `pci_mk_addr` shifts its `ebx` argument left by 11 bits, destroying the slot number — the slot now lives in `esi` and is reloaded before every call.
+- The PCI command register read used the wrong offset (`dl` for `pci_cur_read` was left at `0x10`, i.e. BAR0), so the code wrote `BAR0|1` into the command register and **never enabled memory decode**. It now sets the offset properly and enables both I/O and memory space.
+- The FIFO ring starts at `SVGA_MEM_REGS * 4` (>= 4 KiB), but only the first page of the MEM area was mapped -> page fault at `0xF1001000`; two pages are mapped now.
+
+With those fixes the driver reports `SVGA ok=1`, `FB_OFFSET=0 WIDTH=0x320 HEIGHT=0x258 BPP=0x20`, and the device consumes FIFO UPDATE commands. On QEMU `-vga vmware` the console renders correctly end to end.
+
+**Still open**: on VMware Workstation the display surface appears to be only ~1 MiB and to start at `fb + 0x100000`; a full 800x600x32 frame is therefore cut to the top 328 rows and shifted. A probe pattern read back from the screen proves it: drawing at `fb + 0x100000` shows rows 0..327 1:1 and rows 328+ stay black; drawing at `fb` shows source row 327 at screen row 0. VBE `4F07` "set display start = 0" has no effect, and pushing a full-screen SVGA UPDATE on every flush does not help either. The driver mode itself can render correctly for the first frames (seen once: 9 clean lines) before something falls back to the legacy path; the next suspects are the SVGA registers after `4F02`, the VBE `ModeInfoBlock`, and the VGA CRTC display-start registers. **Workaround**: on VirtualBox the boot stub detects the VBE OEM string `"VirtualB"` and falls back to VGA text mode; the 64-bit console is unaffected (it draws straight to the LFB and works).

@@ -210,12 +210,16 @@ svga_try_init:
     je .out
     cmp dword [fb_phys], 0
     je .out
-    ; ---- 1) 扫 PCI bus0 slot2..7,找 15AD:0405 ----
-    xor ebx, ebx                    ; ebx = slot
+    ; ---- 1) 扫 PCI bus0 全部 slot,找 15AD:0405 ----
+    ; (不同宿主把 VMSVGA 放在不同 slot:VirtualBox 常在 2..7,
+    ;  VMware Workstation 17 在 0x0F,所以整条总线都要扫)
+    ; 注意:pci_mk_addr 会把 ebx 左移 11 位,所以 slot 必须放在别的寄存器里。
+    xor esi, esi                    ; esi = slot
 .slot_loop:
-    add ebx, 2
-    cmp ebx, 8
+    inc esi
+    cmp esi, 32
     jae .out
+    mov ebx, esi                    ; pci_mk_addr 的 slot 参数在 ebx 里
     xor eax, eax                    ; bus = 0
     xor ecx, ecx                    ; func = 0
     xor edx, edx                    ; offset = 0(id)
@@ -224,6 +228,7 @@ svga_try_init:
     cmp eax, (SVGA_DEVICE_ID << 16) | SVGA_VENDOR_ID
     jne .slot_loop
     ; ---- 2) 取 BAR0(I/O 基址),允许低 2 位标志 ----
+    mov ebx, esi                    ; pci_mk_addr 会改写 ebx,重新放 slot
     xor eax, eax
     xor ecx, ecx
     mov edx, 0x10                   ; BAR0
@@ -233,11 +238,13 @@ svga_try_init:
     mov [svga_port], ax
     ; ---- 3) 打开 I/O 空间(有些 BIOS 已开,保险起见)----
     mov dword [pci_bus], 0
-    mov [pci_slot], ebx
+    mov [pci_slot], esi
     mov dword [pci_func], 0
+    mov dl, PCI_R_COMMAND           ; ⚠️ pci_cur_read 用 dl 选偏移,不设就读到 BAR0 了
     call pci_cur_read               ; → eax = command/status dword(低 16 位是 command)
     and eax, 0xFFFF
-    or eax, 1                       ; I/O space enable
+    or eax, 0x0003                  ; I/O space(bit0) + memory space(bit1) 都要开:
+                                    ; 不开 memory decode,FIFO 所在的 MEM 区读回来全是 0xFF
     call pci_write_command          ; 16 位写 command
     ; ---- 4) 校验 FB_START 与内核用的 LFB 物理地址一致 ----
     mov eax, SVGA_REG_FB_START
@@ -256,8 +263,15 @@ svga_try_init:
     jb .out                         ; 太小,放不下 FIFO
     mov [svga_mem_size], eax
     ; ---- 6) 把 MEM 区前 8KiB 映射到固定 VA ----
+    ; 前 8KiB 要两页:FIFO 环从 MEM_REGS(≥4KiB)开始,落在第二页上。
     mov eax, SVGA_MEM_VA
     mov ebx, [svga_mem_phys]
+    mov ecx, PAGE_P | PAGE_RW
+    call paging_map
+    jc .out
+    mov eax, SVGA_MEM_VA + 0x1000
+    mov ebx, [svga_mem_phys]
+    add ebx, 0x1000
     mov ecx, PAGE_P | PAGE_RW
     call paging_map
     jc .out
@@ -272,7 +286,7 @@ svga_try_init:
     mov [svga_fifo_min], eax
     mov ebx, eax
     mov [SVGA_MEM_VA + SVGA_FIFO_MIN * 4], ebx
-    add ebx, SVGA_FIFO_SIZE
+    mov ebx, [svga_mem_size]        ; 环用满整个 MEM 区(和 vmwgfx 一致)
     mov [SVGA_MEM_VA + SVGA_FIFO_MAX * 4], ebx
     mov [SVGA_MEM_VA + SVGA_FIFO_NEXT_CMD * 4], eax
     mov [SVGA_MEM_VA + SVGA_FIFO_STOP * 4], eax
@@ -292,7 +306,7 @@ svga_try_init:
     call svga_write
     ; ---- 9) 打开显示引擎 + 配置完成 ----
     mov eax, SVGA_REG_ENABLE
-    mov ebx, 3                      ; ENABLE(1) | HIDE(2) —— 与 vmwgfx 驱动一致
+    mov ebx, 1                      ; ENABLE only(带 HIDE 位会把画面藏起来)
     call svga_write
     mov eax, SVGA_REG_CONFIG_DONE
     mov ebx, 1
