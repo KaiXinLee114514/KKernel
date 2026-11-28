@@ -1252,6 +1252,16 @@ def main() -> int:
             k64_run("echo hello64", 1.0)
             results.append(("echo hello64(64 位键盘/控制台)", has("hello64"), "hello64"))
 
+            # ---- FAT16 只读:ls / cat ----
+            k64_run("ls", 2.5)
+            results.append(("ls:列 FAT16 根目录(BIN/DOCS/INCLUDE)",
+                            has("BIN") and has("DOCS") and has("INCLUDE"),
+                            "ls:  BIN  LIB  SYS  DOCS  ...  INCLUDE"))
+            k64_run("cat DOCS/NOTES.TXT", 4.0)
+            results.append(("cat:读 FAT16 文件 DOCS/NOTES.TXT",
+                            has("KKernel NOTES.TXT"),
+                            "KKernel NOTES.TXT"))
+
             k64_run("ticks", 1.0)
             m = re.search(r"ticks:\s*(\d+)", k64_text())
             results.append(("ticks 计数(PIT 100 Hz)", bool(m) and int(m.group(1)) > 0,

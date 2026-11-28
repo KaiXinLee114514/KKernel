@@ -1,7 +1,7 @@
 ; ============================================================================
 ;  KKernel x86-64 — 最小 shell
 ;
-;  命令:help / info / echo <text> / clear / ticks / reboot
+;  命令:help / info / echo <text> / clear / ticks / ls / cat <file> / reboot
 ;  输入靠 IRQ1 键盘中断把字符塞进环形缓冲,主循环 hlt 等键。
 ; ============================================================================
 
@@ -111,6 +111,14 @@ shell_execute:
     call str_eq64
     test eax, eax
     jnz .reboot
+    lea rdi, [name_ls]
+    call str_eq64
+    test eax, eax
+    jnz .ls
+    lea rdi, [name_cat]
+    call str_eq64
+    test eax, eax
+    jnz .cat
     ; ---- 未知命令 ----
     lea rsi, [msg_unknown]
     call con_print
@@ -153,6 +161,19 @@ shell_execute:
     cli
     hlt
     jmp .halt
+
+.ls:
+    call fat_ls
+    jmp .done
+.cat:
+    test rsi, rsi
+    jz .cat_usage
+    call fat_cat
+    jmp .done
+.cat_usage:
+    lea rsi, [msg_cat_usage]
+    call con_print
+    jmp .done
 
 .info:
     lea rsi, [msg_info]

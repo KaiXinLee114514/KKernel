@@ -89,6 +89,27 @@ k64_cs_ok:
     lea rsi, [msg_banner]
     call con_print
     call con_show_bootinfo
+
+    ; ---- FAT16 只读(ls / cat)----
+    call fat_init
+    jc .fat_fail
+    mov dword [con_fg], CON_COLOR_GREEN
+    lea rsi, [msg_fat_ok]
+    call con_print
+    mov eax, [fat_root_lba]
+    call con_print_hex32
+    lea rsi, [msg_fat_data]
+    call con_print
+    mov eax, [fat_data_lba]
+    call con_print_hex32
+    call con_newline
+    jmp .fat_done
+.fat_fail:
+    mov dword [con_fg], CON_COLOR_RED
+    lea rsi, [msg_fat_fail]
+    call con_print
+    mov dword [con_fg], CON_COLOR_WHITE
+.fat_done:
     mov dword [con_fg], CON_COLOR_WHITE
 
     sti
@@ -108,6 +129,8 @@ k64_bad_magic:
 ; ---------------------------------------------------------------------------
 %include "kernel64/console.asm"
 %include "kernel64/idt.asm"
+%include "kernel64/ata.asm"
+%include "kernel64/fat.asm"
 %include "kernel64/shell.asm"
 
 ; ===========================================================================
@@ -162,6 +185,32 @@ kbd_skip    db 0
 align 8
 ticks       dq 0
 
+; ---- FAT16(只读)状态 ----
+fat_ok          db 0
+fat_sec_per_clus db 0
+fat_reserved    dw 0
+fat_num_fats    db 0
+fat_root_entries dw 0
+fat_size        dw 0
+fat_root_lba    dd 0
+fat_data_lba    dd 0
+fat_buf_len     dd 0
+fat_lookup_attr db 0
+fat_cur_name    dq 0
+fat_scan_dir    dd 0
+fat_found_clus  dd 0
+fat_found_size  dd 0
+fat_path_a      times 13 db 0
+fat_path_b      times 13 db 0
+; ---- FAT16(只读)缓冲区:一个当前扇区 + FAT 表副本 + 文件内容 ----
+align 16
+sector_buf      times 512 db 0
+align 16
+fat_buf         times 16384 db 0
+align 16
+file_buf        times 32768 db 0
+fat_namebuf     times 11 db ' '
+
 ; ---- shell ----
 sh_line     times 256 db 0
 sh_len      dd 0
@@ -196,7 +245,20 @@ msg_help      db 'k64 commands:', 10,
               db '  echo   - echo <text>', 10,
               db '  clear  - clear the screen', 10,
               db '  ticks  - PIT tick count (100 Hz)', 10,
+              db '  ls     - list root directory (FAT16, read-only)', 10,
+              db '  cat F  - print file F (8.3 name, e.g. cat README.TXT)', 10,
               db '  reboot - reboot the machine', 10, 0
+msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
+msg_fat_data  db ' data LBA=', 0
+msg_fat_fail  db 'FAT16: not found (ls/cat disabled)', 10, 0
+msg_ls_hdr    db 'ls:', 10, 0
+msg_fs_not    db 'fat: filesystem not mounted', 10, 0
+msg_notfound  db 'cat: not found: ', 0
+msg_is_dir    db 'cat: is a directory: ', 0
+msg_truncated db '... (truncated at 32 KiB)', 10, 0
+msg_two_spaces db '  ', 0
+msg_dir_tag   db '    <DIR>', 0
+msg_cat_usage db 'cat: usage: cat <file>  (e.g. cat README.TXT)', 10, 0
 msg_info      db 'info:', 10, 0
 msg_bi_cpu    db '  CPU: ', 0
 msg_bi_cr0    db '  CR0=', 0
@@ -225,6 +287,8 @@ name_echo     db 'echo', 0
 name_clear    db 'clear', 0
 name_ticks    db 'ticks', 0
 name_reboot   db 'reboot', 0
+name_ls       db 'ls', 0
+name_cat      db 'cat', 0
 
 ; ---- 8×16 ASCII 字模(由 tools/mkfont8x16.py 从 font/font-kkf.bin 导出)----
 align 16
