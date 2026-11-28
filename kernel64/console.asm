@@ -1,13 +1,20 @@
 ; ============================================================================
-;  KKernel x86-64 — LFB 8×16 ASCII 控制台
+;  KKernel x86-64 — LFB 控制台(UTF-8 / ASCII + Unifont 汉字)
 ;
-;  直接往 VBE 线性帧缓冲里画像素,字形用 64 位内核自带的 8×16 点阵
-;  (tools/mkfont8x16.py 从 font/font-kkf.bin 导出的 ASCII 部分)。
-;  没有文本书模式可用 —— 进了长模式以后 BIOS/VGA 文本模式都没了。
+;  直接往 VBE 线性帧缓冲里画像素。没有文本模式可用 —— 进了长模式以后
+;  BIOS/VGA 文本模式都没了。
+;
+;  字形来源(和 32 位图形终端保持"一个味道"):
+;    ASCII 0x20-0x7E  内核自带的 8×16 VGA437 点阵(经典 BIOS 字体,
+;                     提取自 VGA option ROM,存在 kernel64/vga437.bin)
+;    其余 Unicode      启动时从磁盘读进内存的完整 Unifont 字库
+;                     (1.8 MB / 42k 字形,见 kernel64/font.asm);
+;                     16 像素宽的汉字占两格
 ;
 ;  状态变量在 start.asm 的数据段:
 ;    lfb_phys/lfb_pitch/lfb_width/lfb_height  boot_info 抄来的帧缓冲参数
 ;    con_cols/con_rows/con_row/con_col/con_fg  光标、尺寸、前景色
+;    con_utf8_rem/con_utf8_cp/con_last_wide   UTF-8 解码中间状态、上一字宽
 ; ============================================================================
 
 ; ---------------------------------------------------------------------------
@@ -24,6 +31,9 @@ con_init:
     shr eax, 4
     mov [con_rows], eax
     mov dword [con_fg], CON_COLOR_WHITE
+    mov dword [con_utf8_rem], 0
+    mov dword [con_utf8_cp], 0
+    mov dword [con_last_wide], 0
     pop rcx
     pop rdi
     pop rax
@@ -51,7 +61,8 @@ con_clear:
     ret
 
 ; ---------------------------------------------------------------------------
-;  con_putc:al = 一个 ASCII 字符(10=换行,8=退格,13 忽略)
+;  con_putc:al = 一个 UTF-8 字节(10=换行,8=退格,13 忽略)
+;  多字节序列在这里攒成一个码位,再交给 con_putcp 去画。
 ; ---------------------------------------------------------------------------
 con_putc:
     cmp al, 10
@@ -60,7 +71,90 @@ con_putc:
     je .ret
     cmp al, 8
     je con_backspace
+    test al, al
+    jz .ret
 
+    test al, 0x80
+    jz .ascii
+    cmp al, 0xC0
+    jb .cont                        ; 10xxxxxx = 续字节
+    ; ---- 首字节:记下还要几个续字节 ----
+    cmp al, 0xE0
+    jb .two
+    cmp al, 0xF0
+    jb .three
+    cmp al, 0xF8
+    jb .four
+    jmp .bad
+.two:
+    mov dword [con_utf8_rem], 1
+    movzx eax, al
+    and eax, 0x1F
+    jmp .first
+.three:
+    mov dword [con_utf8_rem], 2
+    movzx eax, al
+    and eax, 0x0F
+    jmp .first
+.four:
+    mov dword [con_utf8_rem], 3
+    movzx eax, al
+    and eax, 0x07
+.first:
+    mov [con_utf8_cp], eax
+    ret
+.cont:
+    cmp dword [con_utf8_rem], 0
+    je .bad
+    movzx eax, al
+    and eax, 0x3F
+    mov edx, [con_utf8_cp]
+    shl edx, 6
+    or edx, eax
+    mov [con_utf8_cp], edx
+    dec dword [con_utf8_rem]
+    jnz .ret
+    mov eax, [con_utf8_cp]
+    jmp con_putcp
+.bad:
+    mov dword [con_utf8_rem], 0
+    mov eax, '?'
+    jmp con_putcp
+.ascii:
+    movzx eax, al
+    jmp con_putcp
+.ret:
+    ret
+
+; ---------------------------------------------------------------------------
+;  con_putcp:eax = Unicode 码位 → 画到光标处
+;  ASCII 走 VGA437 8×16;其余码位查 Unifont,16 像素宽的汉字占两格。
+; ---------------------------------------------------------------------------
+con_putcp:
+    cmp eax, 0x20
+    jb .space
+    cmp eax, 0x7F
+    jb con_put_ascii
+    je .space
+    push rax
+    call font_glyph                 ; eax = 点阵(0=没有), ecx = 宽
+    test eax, eax
+    jz .miss
+    call con_putglyph
+    pop rax
+    ret
+.miss:
+    pop rax
+    mov eax, '?'
+    jmp con_put_ascii
+.space:
+    mov eax, ' '
+    jmp con_put_ascii
+
+; ---------------------------------------------------------------------------
+;  con_put_ascii:al = 可打印 ASCII(0x20-0x7E),8×16 VGA437 点阵
+; ---------------------------------------------------------------------------
+con_put_ascii:
     push rbx
     push rsi
     push rdi
@@ -68,21 +162,18 @@ con_putc:
     push rdx
     push r8
 
-    ; ---- 字形指针 = font8x16 + (ch-0x20)*16 ----
+    ; ---- 字形指针 = vga437_8x16 + ch*16 ----
     movzx eax, al
-    cmp eax, 0x20
-    jae .hi
-    mov eax, ' '
-    jmp .have
-.hi:
-    cmp eax, 0x7F
-    jb .have
-    mov eax, ' '
-.have:
-    sub eax, 0x20
     shl eax, 4
-    lea rsi, [font8x16]
+    lea rsi, [vga437_8x16]
     add rsi, rax
+
+    ; ---- 光标已经出界就先换行 ----
+    mov eax, [con_col]
+    cmp eax, [con_cols]
+    jl .have_pos
+    call con_newline
+.have_pos:
 
     ; ---- 目标地址 = lfb + row*16*pitch + col*8*4 ----
     mov eax, [con_row]
@@ -111,12 +202,14 @@ con_putc:
     inc edx
     cmp edx, 8
     jb .pix_loop
-    add edi, [lfb_pitch]
+    mov eax, [lfb_pitch]
+    add rdi, rax
     inc rsi
     dec ecx
     jnz .row_loop
 
     ; ---- 光标前进 ----
+    mov dword [con_last_wide], 0
     inc dword [con_col]
     mov eax, [con_col]
     cmp eax, [con_cols]
@@ -129,7 +222,96 @@ con_putc:
     pop rdi
     pop rsi
     pop rbx
-.ret:
+    ret
+
+; ---------------------------------------------------------------------------
+;  con_putglyph:eax = 点阵地址,ecx = 宽(8/16) → 画到光标处并前进
+; ---------------------------------------------------------------------------
+con_putglyph:
+    push rbx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    mov rsi, rax                    ; 点阵
+    mov r9d, ecx
+    shr r9d, 3                      ; 占几格(1 或 2)
+
+    ; ---- 折行检查 ----
+    mov eax, [con_col]
+    add eax, r9d
+    cmp eax, [con_cols]
+    jle .fits
+    call con_newline
+.fits:
+
+    ; ---- 目标地址 = lfb + row*16*pitch + col*8*4 ----
+    mov eax, [con_row]
+    shl eax, 4
+    imul eax, [lfb_pitch]
+    mov edi, [con_col]
+    shl edi, 5
+    add eax, edi
+    mov edi, [lfb_phys]
+    add edi, eax
+
+    ; ---- 16 行;每行 1 或 2 个字节(左 8 列 / 右 8 列) ----
+    mov r10d, 16
+.row_loop:
+    movzx ecx, byte [rsi]
+    mov r8d, 0x80
+    xor ebx, ebx
+.pix8:
+    xor eax, eax
+    test cl, r8b
+    jz .zero8
+    mov eax, [con_fg]
+.zero8:
+    mov [rdi + rbx * 4], eax
+    shr r8b, 1
+    inc ebx
+    cmp ebx, 8
+    jb .pix8
+    cmp r9d, 2
+    jb .next_row
+    movzx ecx, byte [rsi + 1]
+    mov r8d, 0x80
+    xor ebx, ebx
+.pix8r:
+    xor eax, eax
+    test cl, r8b
+    jz .zero8r
+    mov eax, [con_fg]
+.zero8r:
+    mov [rdi + 32 + rbx * 4], eax
+    shr r8b, 1
+    inc ebx
+    cmp ebx, 8
+    jb .pix8r
+.next_row:
+    add rsi, r9
+    mov eax, [lfb_pitch]
+    add rdi, rax
+    dec r10d
+    jnz .row_loop
+
+    ; ---- 光标前进 ----
+    mov eax, r9d
+    dec eax
+    mov [con_last_wide], eax
+    add [con_col], r9d
+    mov eax, [con_col]
+    cmp eax, [con_cols]
+    jl .done
+    call con_newline
+.done:
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbx
     ret
 
 ; ---------------------------------------------------------------------------
@@ -195,50 +377,73 @@ con_scroll:
     ret
 
 ; ---------------------------------------------------------------------------
-;  con_backspace:退一格并擦掉那个字符
+;  con_backspace:退一格(宽字退两格)并擦掉
 ; ---------------------------------------------------------------------------
 con_backspace:
     push rax
-    push rdi
     push rcx
-    push rdx
+    mov ecx, [con_last_wide]
+    inc ecx                         ; 要擦几格(1 或 2)
     cmp dword [con_col], 0
-    ja .left
+    jne .same_line
     cmp dword [con_row], 0
     je .done
     dec dword [con_row]
     mov eax, [con_cols]
     dec eax
     mov [con_col], eax
-    jmp .clear
-.left:
-    dec dword [con_col]
-.clear:
+    mov dword [con_last_wide], 0
+    mov ecx, 1
+    jmp .erase
+.same_line:
+    mov eax, [con_col]
+    cmp eax, ecx
+    jae .ok
+    mov ecx, eax                    ; 兜底:别越过行首
+    test ecx, ecx
+    jz .done
+.ok:
+    sub [con_col], ecx
+.erase:
+    call con_clear_cells
+    mov dword [con_last_wide], 0
+.done:
+    pop rcx
+    pop rax
+    ret
+
+; ---------------------------------------------------------------------------
+;  con_clear_cells:ecx = 格数(1/2),从光标处向右擦掉
+; ---------------------------------------------------------------------------
+con_clear_cells:
+    push rax
+    push rcx
+    push rdi
+    push r8
+    push r9
+    mov r8d, ecx
+    shl r8d, 3                      ; 每行像素数 = 格数*8(= dword 数)
     mov eax, [con_row]
     shl eax, 4
     imul eax, [lfb_pitch]
-    mov edx, [con_col]
-    shl edx, 5
-    add eax, edx
+    mov ecx, [con_col]
+    shl ecx, 5
+    add eax, ecx
     mov edi, [lfb_phys]
     add edi, eax
-    mov ecx, 16
-.erow:
-    mov dword [edi + 0], 0
-    mov dword [edi + 4], 0
-    mov dword [edi + 8], 0
-    mov dword [edi + 12], 0
-    mov dword [edi + 16], 0
-    mov dword [edi + 20], 0
-    mov dword [edi + 24], 0
-    mov dword [edi + 28], 0
-    add edi, [lfb_pitch]
-    dec ecx
-    jnz .erow
-.done:
-    pop rdx
-    pop rcx
+    mov r9d, 16
+.row:
+    xor eax, eax
+    mov ecx, r8d
+    rep stosd
+    mov eax, [lfb_pitch]
+    add rdi, rax
+    dec r9d
+    jnz .row
+    pop r9
+    pop r8
     pop rdi
+    pop rcx
     pop rax
     ret
 

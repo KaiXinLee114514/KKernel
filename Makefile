@@ -146,15 +146,12 @@ $(BUILD)/kernel.bin: $(KERNEL_SRCS) $(FONT_DEPS) | $(BUILD)
 	@printf '   内核:     %s 字节\n' "$$(stat -c %s $@)"
 
 # ---- 64 位内核(x86-64 Phase 1 MVP):独立的平铺镜像,被 FAT 镜像放进 BIN/K64.BIN ----
-# 32 位内核的 start64 命令把它读进 0x200000 再切长模式跳过去;字模从 KKF0 导出的
-# ASCII 8x16 原始点阵(tools/mkfont8x16.py)—— 64 位内核没有 VGA 文本模式可用。
+# 32 位内核的 start64 命令把它读进 0x200000 再切长模式跳过去。
+# ASCII 字模用经典 VGA437 8x16(kernel64/vga437.bin,从 VGA option ROM 提取);
+# 汉字字库太大放不进 K64,启动时从盘上读完整 Unifont(kernel64/font.asm)。
 K64_SRCS    := $(wildcard kernel64/*.asm)
-K64_FONT    := $(BUILD)/font8x16.bin
 
-$(K64_FONT): font/font-kkf.bin tools/mkfont8x16.py | $(BUILD)
-	python3 tools/mkfont8x16.py font/font-kkf.bin $@
-
-$(BUILD)/K64.BIN: $(K64_SRCS) $(K64_FONT) | $(BUILD)
+$(BUILD)/K64.BIN: $(K64_SRCS) kernel64/vga437.bin | $(BUILD)
 	$(NASM) -f bin -I kernel64/ kernel64/start.asm -o $@ -l $(BUILD)/k64.lst
 	@printf '   64 位内核: %s 字节\n' "$$(stat -c %s $@)"
 

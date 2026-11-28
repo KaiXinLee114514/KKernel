@@ -209,6 +209,19 @@ def load_font(path: str = FONT_PATH) -> dict:
     return glyphs
 
 
+# 64 位控制台画 ASCII 用的是 VGA437 8×16 ROM 字库(kernel64/vga437.bin),
+# 汉字才用 Unifont —— 所以 k64 模式的 OCR 模板也得混着来,不然 ASCII 全对不上。
+VGA437_PATH = "kernel64/vga437.bin"
+
+
+def load_vga437_ascii(path: str = VGA437_PATH) -> dict:
+    """VGA437 8×16 字库(256 字形 × 16 字节)→ 只取可打印 ASCII"""
+    data = open(path, "rb").read()
+    if len(data) != 256 * 16:
+        raise ValueError(f"{path}: 不是 256×16 字节的 VGA 字库")
+    return {cp: (8, 16, data[cp * 16: cp * 16 + 16]) for cp in range(0x20, 0x7F)}
+
+
 def render_text(text: str, glyphs: dict):
     """按终端的排版规则(8 宽/16 宽混排)渲染成 0/1 网格"""
     cells = []
@@ -1225,6 +1238,11 @@ def main() -> int:
             # ---- x86-64 start64:32 位内核 → 长模式 → 独立 64 位内核(Phase 1 MVP)----
             results = []
 
+            # 64 位控制台:ASCII 用 VGA437 8×16,汉字用从盘上读的 Unifont 16×16。
+            # OCR 模板按同一个混合字库来,不然比像素全对不上。
+            if graphics:
+                glyphs.update(load_vga437_ascii())
+
             def k64_run(line: str, wait: float = 1.0) -> None:
                 mon.type_text(line)
                 mon.sendkey("ret")
@@ -1242,6 +1260,9 @@ def main() -> int:
                             wait_has("KKernel x86-64", 20.0) and wait_has("long mode: enabled", 3.0),
                             "KKernel x86-64 / long mode: enabled"))
             results.append(("64 位 shell 提示符 k64>", wait_has("k64>", 8.0), "k64> "))
+            results.append(("中文显示(从盘上读的 Unifont 16×16 字库)",
+                            wait_has("中文显示", 6.0),
+                            "中文显示: 你好,世界!"))
 
             k64_run("info", 1.2)
             results.append(("info:PAE=1 且 LME=1", has("PAE=1") and has("LME=1"), "PAE=1 LME=1"))
@@ -1261,6 +1282,9 @@ def main() -> int:
             results.append(("cat:读 FAT16 文件 DOCS/NOTES.TXT",
                             has("KKernel NOTES.TXT"),
                             "KKernel NOTES.TXT"))
+            results.append(("cat:汉字渲染(Unifont 16×16,cat 出来的中文)",
+                            wait_has("这个文件", 3.0),
+                            "这个文件是给你改着玩的。用编辑器打开它:"))
 
             k64_run("ticks", 1.0)
             m = re.search(r"ticks:\s*(\d+)", k64_text())

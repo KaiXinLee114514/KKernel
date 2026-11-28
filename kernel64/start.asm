@@ -78,6 +78,27 @@ k64_cs_ok:
 
     ; ---- 控制台 ----
     call con_init
+
+    ; ---- 中文字库:从启动盘读完整 Unifont(读不到就只显示 ASCII)----
+    call font_load
+    mov dword [con_fg], CON_COLOR_GREEN
+    cmp byte [font_ok], 0
+    je .font_ascii
+    lea rsi, [msg_font_ok]
+    call con_print
+    mov eax, [font_count]
+    call con_print_dec32
+    lea rsi, [msg_font_glyphs]
+    call con_print
+    jmp .font_done
+.font_ascii:
+    lea rsi, [msg_font_ascii]
+    call con_print
+.font_done:
+    mov dword [con_fg], CON_COLOR_WHITE
+    lea rsi, [msg_zh_demo]
+    call con_print
+
     ; ---- 中断 / 定时器 / 键盘 ----
     call idt_init
     call pic_remap
@@ -130,6 +151,7 @@ k64_bad_magic:
 %include "kernel64/console.asm"
 %include "kernel64/idt.asm"
 %include "kernel64/ata.asm"
+%include "kernel64/font.asm"
 %include "kernel64/fat.asm"
 %include "kernel64/shell.asm"
 
@@ -167,6 +189,15 @@ con_fg      dd 0x00FFFFFF
 con_num_buf times 32 db 0
 con_hex_buf times 12 db 0
 con_hexdigits db '0123456789ABCDEF'
+con_utf8_rem dd 0
+con_utf8_cp  dd 0
+con_last_wide dd 0
+
+; ---- Unifont(启动时从盘上读进来的完整字库) ----
+font_ok     db 0
+align 8
+font_base   dq 0
+font_count  dd 0
 
 ; ---- IDT ----
 align 16
@@ -234,6 +265,10 @@ kb_map_shift:
 
 ; ---- 消息 ----
 msg_banner    db 'KKernel x86-64', 10, 'long mode: enabled', 10, 0
+msg_font_ok   db 'font: VGA437 8x16 (ASCII) + Unifont, glyphs=', 0
+msg_font_glyphs db ' (from disk)', 10, 0
+msg_font_ascii db 'font: VGA437 8x16 only (no CJK font on disk)', 10, 0
+msg_zh_demo   db '中文显示: 你好,世界!', 10, 0
 msg_bad_magic db 'k64: bad boot_info magic', 10, 0
 msg_prompt    db 'k64> ', 0
 msg_unknown   db 'unknown command: ', 0
@@ -290,7 +325,8 @@ name_reboot   db 'reboot', 0
 name_ls       db 'ls', 0
 name_cat      db 'cat', 0
 
-; ---- 8×16 ASCII 字模(由 tools/mkfont8x16.py 从 font/font-kkf.bin 导出)----
+; ---- 8×16 ASCII 字模:经典 VGA437 点阵(从 VGA option ROM 提取)----
+; 256 个字符 × 16 字节,ASCII 0x20-0x7E 直接用
 align 16
-font8x16:
-    incbin "build/font8x16.bin"
+vga437_8x16:
+    incbin "kernel64/vga437.bin"
