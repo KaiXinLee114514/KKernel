@@ -891,6 +891,10 @@ shell_execute_plain:
 .run_nofs:
     jmp .ret
 .unknown:
+    ; ---- 先问 SYS/CMD.CONF:有没有用户自定义命令(cmdconf.asm) ----
+    call cmdconf_exec
+    test eax, eax
+    jnz .ret
     mov dword [sh_kao_err], 1          ; 颜文字提示符:记一笔"刚出过错"
     mov al, COL_ERR
     call term_set_color
@@ -1245,6 +1249,7 @@ str_prefix:
 cmd_help:
     mov esi, msg_help
     call term_print
+    call cmdconf_help                     ; CMD.CONF 里的自定义命令
     ret
 ; ---------------------------------------------------------------------------
 ;  debug <what>:诊断/自检类命令都收在这一条下面

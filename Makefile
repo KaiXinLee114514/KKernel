@@ -338,7 +338,7 @@ TCCINC_FILES := $(foreach h,$(notdir $(wildcard tccinc/*.h)),INCLUDE/$(h)=tccinc
 MKFAT_FILES := BIN/ BIN/K64.BIN=$(BUILD)/K64.BIN BIN/TCC.BIN=$(BUILD)/TCC.BIN \
 	    $(foreach p,$(PROGS) $(C_PROGS),BIN/$(p)=$(BUILD)/$(p)) \
 	    LIB/ LIB/CRT_TCC.O=$(CRT_TCC_OBJ) LIB/MINIC.O=$(MINIC_OBJ) \
-	    SYS/ SYS/RC.CONF=progs/RC.CONF SYS/PINYIN.BIN=$(PINYIN_BIN) \
+	    SYS/ SYS/RC.CONF=progs/RC.CONF SYS/CMD.CONF=progs/CMD.CONF SYS/PINYIN.BIN=$(PINYIN_BIN) \
 	    DOCS/ DOCS/README.TXT=progs/README.TXT DOCS/NOTES.TXT=progs/NOTES.TXT \
 	    DOCS/ZH.TXT=progs/ZH.TXT DOCS/EN.TXT=progs/EN.TXT DOCS/JPKR.TXT=progs/JPKR.TXT \
 	    DOCS/NOTE.TXT=progs/NOTES.TXT DOCS/Long_Note.txt=progs/NOTES.TXT \
@@ -359,7 +359,7 @@ MKFAT_FILES := BIN/ BIN/K64.BIN=$(BUILD)/K64.BIN BIN/TCC.BIN=$(BUILD)/TCC.BIN \
 $(HDIMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel.bin $(CRT_TCC_OBJ) $(MINIC_OBJ) font/full-kkf.bin \
           $(PINYIN_BIN) $(BUILD)/K64.BIN $(P1_HELLO_ELF) $(P2_FILE_ELF) $(P2_BRK_ELF) $(P2_DATA_TXT) \
           $(P3_STAT_ELF) $(P3_DENTS_ELF) $(P3_TIME_ELF) $(P4_FORK_ELF) $(P4_KILL_ELF) $(P4_EXEC_ELF) $(BUILD)/TCC.BIN \
-          $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF progs/JPKR.TXT progs/ZH.TXT progs/EN.TXT \
+          $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF progs/CMD.CONF progs/JPKR.TXT progs/ZH.TXT progs/EN.TXT \
           progs/DEV_README.TXT progs/DEV_NODE.txt progs/TCC_INC.C tools/mkimg.py tools/mkfat.py \
           $(wildcard tccinc/*.h) \
           $(BUILD)/bigdir/.stamp
@@ -376,7 +376,7 @@ TTY_MKFAT_FILES := $(filter-out SYS/RC.CONF=progs/RC.CONF,$(MKFAT_FILES))
 
 $(TTY_IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel.bin $(CRT_TCC_OBJ) $(MINIC_OBJ) font/full-kkf.bin \
           $(PINYIN_BIN) $(BUILD)/K64.BIN $(BUILD)/TCC.BIN \
-          $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF progs/JPKR.TXT progs/ZH.TXT progs/EN.TXT \
+          $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF progs/CMD.CONF progs/JPKR.TXT progs/ZH.TXT progs/EN.TXT \
           progs/DEV_README.TXT progs/DEV_NODE.txt progs/TCC_INC.C tools/mkimg.py tools/mkfat.py \
           $(wildcard tccinc/*.h) \
           $(BUILD)/bigdir/.stamp
@@ -395,7 +395,7 @@ HD32IMG := $(BUILD)/kkernel-hd32.img
 
 $(HD32IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel.bin $(CRT_TCC_OBJ) $(MINIC_OBJ) font/full-kkf.bin progs/JPKR.TXT progs/ZH.TXT progs/EN.TXT \
             $(PINYIN_BIN) $(BUILD)/K64.BIN $(P1_HELLO_ELF) $(P2_FILE_ELF) $(P2_BRK_ELF) $(P2_DATA_TXT) \
-            $(P3_STAT_ELF) $(P3_DENTS_ELF) $(P3_TIME_ELF) $(P4_FORK_ELF) $(P4_KILL_ELF) $(P4_EXEC_ELF) $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF \
+            $(P3_STAT_ELF) $(P3_DENTS_ELF) $(P3_TIME_ELF) $(P4_FORK_ELF) $(P4_KILL_ELF) $(P4_EXEC_ELF) $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF progs/CMD.CONF \
             progs/DEV_README.TXT progs/DEV_NODE.txt progs/TCC_INC.C tools/mkimg.py tools/mkfat.py \
             $(wildcard tccinc/*.h) \
             $(BUILD)/bigdir/.stamp

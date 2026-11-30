@@ -2701,6 +2701,27 @@ def main() -> int:
             results.append(("cat 读中文行", has("看看存进去的样子"),
                             "NOTES.TXT 最后一行也在屏幕上"))
 
+            # ---- SYS/CMD.CONF:用户自定义命令(cmdconf.asm)----
+            results.append(("cmdconf:开机读到 CMD.CONF",
+                            has("cmdconf: 3 custom command(s)"),
+                            "cmdconf: 3 custom command(s) from SYS/CMD.CONF"))
+            run("hello")
+            results.append(("cmdconf:hello → 跑 BIN/HELLO.BIN",
+                            has("Hello from HELLO.BIN"),
+                            "自定义命令 target 走 run 那条路"))
+            run("hi")
+            results.append(("cmdconf:hi(别名)也命中",
+                            has("Hello from HELLO.BIN"),
+                            "syntax 的逗号列表每个词都算"))
+            run("greet")
+            results.append(("cmdconf:greet → 执行 shell 宏",
+                            has("你好,这是 SYS/CMD.CONF 里的自定义命令"),
+                            "execute 宏被展开执行"))
+            run("help")
+            results.append(("cmdconf:help 列出自定义命令",
+                            has("自定义命令(SYS/CMD.CONF)") and has("hello,hi"),
+                            "help 末尾列出 CMD.CONF 里的命令"))
+
             # 日文/韩文:磁盘上的 JPKR.TXT(假名/谚文都在完整字库里)。
             # 用户要求这类演示只放文本文件,不做命令/程序 —— 测试也只是 cat 出来看。
             run("cat docs/jpkr.txt", wait=1.0)

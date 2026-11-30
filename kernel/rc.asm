@@ -1130,6 +1130,7 @@ cmd_rc:
     mov al, COL_NORMAL
     call term_set_color
     call rc_load
+    call cmdconf_load                     ; RC.CONF 和 CMD.CONF 一起重读
     jmp .done
 
 .done:

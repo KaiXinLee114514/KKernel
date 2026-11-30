@@ -165,6 +165,7 @@ docs/        architecture, pitfalls, shell commands, subsystem docs
 | [docs/devices.md](docs/devices.md) | the `/DEV` device layer |
 | [docs/font.md](docs/font.md) | Chinese and font data |
 | [docs/rc-conf.md](docs/rc-conf.md) | `RC.CONF` configuration keys |
+| [docs/command-conf.md](docs/command-conf.md) | `SYS/CMD.CONF` — user-defined shell commands / aliases / macros |
 | [docs/known-issues.md](docs/known-issues.md) | known limitations and flaky-test notes |
 | [docs/x64.md](docs/x64.md) | x86-64 start64: switch to long mode and run the independent 64-bit kernel (GDT/IDT/PIT/keyboard/LFB console/shell + read-only FAT16 `ls`/`cat`) |
 | [docs/design-multishell-cow.md](docs/design-multishell-cow.md) | multi-shell virtual console + fork/memory CoW design draft |
