@@ -1263,6 +1263,21 @@ def main() -> int:
             results.append(("arp:发包/收包计数都涨了(真收发)",
                             has("rx pkts=1") and has("tx pkts=1"),
                             "rx pkts=1  tx pkts=1"))
+
+            # ---- M3:ARP 缓存 + IPv4 + ICMP(ping)----
+            net_run("ping", 5.0)
+            results.append(("ping:收到 10.0.2.2 的 ICMP 应答(seq 1/2/3)",
+                            has("reply from 10.0.2.2 seq=1") and
+                            has("reply from 10.0.2.2 seq=2") and
+                            has("reply from 10.0.2.2 seq=3"),
+                            "  reply from 10.0.2.2 seq=1 ttl=64 ..."))
+            results.append(("ping:3 发 3 收",
+                            has("ping: 3/3 received"), "ping: 3/3 received"))
+            net_run("ip", 1.5)
+            results.append(("ip 命令:本机地址/网关/MAC/ARP 缓存",
+                            has("ip: 10.0.2.15") and has("gw 10.0.2.2") and
+                            has("arp cache:") and has("10.0.2.2 is 52:55:0A:00:02:02"),
+                            "ip: 10.0.2.15  gw 10.0.2.2 ... arp cache: 1"))
             return report(results)
 
         if k64_mode:

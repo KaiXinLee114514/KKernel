@@ -1,6 +1,6 @@
 [English](../net.md)
 
-# 网络(一):Intel e1000 网卡驱动 + ARP
+# 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP(ping)
 
 网络栈的第一步——**让网卡能收能发**。这一轮落地了两件事:
 
@@ -93,10 +93,50 @@ arp: reply from 10.0.2.2 is 52:55:0A:00:02:02
   rx pkts=1  tx pkts=1
 ```
 
+## 机制 #5:ARP 缓存 + IPv4 + ICMP(ping)
+
+M2 的 ARP 只够"问一次网关",M3 把它补成能支撑 IPv4 的底座:
+
+- **ARP 缓存表**:4 项 × 16 字节(`ip4 + mac6 + pad2 + valid4`),`net_arp_lookup`
+  按 IP 查表,`net_arp_learn` 学习/更新;`net_arp_resolve` 先查缓存,没有再发
+  ARP request 并轮询等应答(最长 10 万次轮询),拿到 MAC 指针才继续。
+- **应答别人的 ARP request**:收到"who has 本机 IP"就回一个 reply(顺带练习
+  6 字节 MAC 字段的坑,见下文)。
+- **IPv4 发**:`net_ip_send(payload=esi, len=ecx, proto=dl, dst=ebx)` 自己拼
+  以太网头 + 20 字节 IP 头(版本/头长 0x45、TTL 64、ID 自增、校验和),
+  目的 IP 先过 ARP 缓存解析出 MAC,再走 `net_send`。
+- **IPv4 收**:`net_poll_frame` 收一帧后按以太网类型分发(0x0806 ARP /
+  0x0800 IPv4);IPv4 只认"发给本机"的包,按协议号再分发(现在只有 ICMP)。
+- **ICMP**:`cmd_ping` 发 3 个 echo request(id 固定 0x4B4B、32 字节
+  `KKernel ping data ...`);收到 echo reply(type=0、id 匹配)就记录源 IP/TTL/seq,
+  打印一行 `  reply from a.b.c.d seq=N ttl=T`;3 个发完汇总 `ping: N/3 received`。
+- **shell 命令**:`ping [a.b.c.d]`(默认网关 10.0.2.2)、`ip`(本机 IP/网关/
+  MAC/ARP 缓存表)。`arp` 命令改成走缓存解析,命中就直接打印。
+
+QEMU 用户网络的收发实测(见 `ping` 输出):
+
+```
+(・ω・) /> ping
+ping: 3 x ICMP echo -> 10.0.2.2 (32 data bytes)
+  reply from 10.0.2.2 seq=1 ttl=64
+  reply from 10.0.2.2 seq=2 ttl=64
+  reply from 10.0.2.2 seq=3 ttl=64
+ping: 3/3 received
+(・ω・) /> ip
+ip: 10.0.2.15  gw 10.0.2.2
+  mac 52:54:00:12:34:56
+arp cache: 1
+  10.0.2.2 is 52:55:0A:00:02:02
+```
+
 ## 踩过的坑
 
 - **ARP 的 tha 字段是 6 字节,不是 4**:一开始用 `stosd` 只写了 4 字节,
   结果 tpa 错位 2 字节(抓包看到 `tpa = 2.2.0.0`),网关当然不理。改成 `stosd + stosw`。
+- **RX 描述符还回去要写 `RDT = 刚消费的那一格`**:e1000 的 RDT 语义是"软件已还给
+  硬件的最后一格",硬件只能填 RDH..RDT-1。一开始写成 `RDT = idx+1`,环直接卡死:
+  表现是只收到第一帧(ARP 应答)之后 `rx pkts` 不再涨,`ping` 全部超时。抓包能看到
+  网关 **确实回了** ICMP echo reply,但内核收不到——问题在环而不是网络。
 - **fast sendkey 会掉键**:用 QEMU monitor 自动敲 root/root 时,按键间隔 < 0.2 秒
   会丢字符(登录失败);间隔 0.3 秒以上才稳。测试脚本里 `type_text` 的 delay 就是这么来的。
 
@@ -107,23 +147,27 @@ make test-net
 ```
 
 `tests/qemu_test.py --net` 会断言:启动日志里 `net: e1000 at 0:3.0`、MAC、`link=up`;
-然后执行 `net` 命令(环地址/计数),执行 `arp` 命令(网关 MAC + 收发包计数)。
+然后执行 `net` 命令(环地址/计数)、`arp` 命令(网关 MAC + 收发包计数)、
+`ping` 命令(3 个 echo 的 seq 1/2/3 应答 + `3/3 received`)、`ip` 命令
+(10.0.2.15 / 网关 / MAC / ARP 缓存表),共 9 项。
 
 ## 已知限制
 
 - 只有轮询,没有 IRQ;QEMU 不忙时很快,真机忙时可能丢包;
 - 本机 IP、网关都是写死的(QEMU 用户网络 10.0.2.0/24);
 - 只认 e1000(`8086:100E`);别的网卡(rtl8139、virtio 等)还没有驱动;
-- ARP 只做了"问网关",没有 ARP 缓存表;
-- 没有 ARP 表过期、没有免费 ARP、没有邻居不可达处理。
+- ARP 缓存只有 4 项,且没有过期时间(满了就不再加新项,靠重启清空);
+- IP 层只收了单播、没处理分片/选项/广播,校验和也不校验(发的时候算,收的时候信);
+- 收到不认识协议的包直接丢弃,没有回 ICMP 不可达。
 
 ## 下一步
 
 网卡能收发了,后面就按协议一层层往上叠:
 
-1. **ARP 缓存** + 用 ARP 应答填充任意地址(不只是网关);
-2. **IPv4**:收包分发、校验和、`ip` 命令;
-3. **ICMP**:`ping 10.0.2.2`(QEMU 用户网络会回 echo);
+1. ~~ARP 缓存~~(M3 已完成);
+2. ~~IPv4 收包分发 + 校验和 + `ip` 命令~~(M3 已完成);
+3. ~~ICMP `ping`~~(M3 已完成);
 4. **UDP + DHCP**:从 QEMU 的 DHCP 服务器(10.0.2.2)要地址,不再写死;
 5. **DNS**:查 `example.com`;
-6. **TCP**:最后一块硬骨头(握手、重传、窗口)。
+6. **TCP**:最后一块硬骨头(握手、重传、窗口);
+7. 再往上就是文本浏览器(lynx/links 风格的移植目标)。
