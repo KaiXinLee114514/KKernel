@@ -48,7 +48,9 @@ usbdisk       read-only raw USB disk (USB mass storage): bare usbdisk shows devi
 net           show the NIC: e1000 PCI address / BAR / MAC / link / RX-TX rings / packet counters
 arp           broadcast an ARP request for the gateway 10.0.2.2 and print the MAC that answers
 ping [a.b.c.d] send 3 ICMP echo requests (default: gateway 10.0.2.2), print seq/ttl and a summary
-ip            show our IPv4 config (address / gateway / MAC) and the ARP cache
+ip            show our IPv4 config (address / mask / gateway / DNS) and the ARP cache
+dhcp          run the DHCP client once (DISCOVER/OFFER/REQUEST/ACK) and print the leased address/mask/gateway/DNS
+dns <name>    resolve a host name to an IPv4 address over DNS (10.0.2.3:53, A record)
 date [fmt]    read the CMOS clock: bare date prints date + time + weekday; add ymd / mdy / dmy / time
               to change the format
 style [name]  change the prompt style: kao (kaomoji (・ω・), errors become (；ω；), default) /

@@ -42,7 +42,9 @@ usbdisk       只读裸盘 U 盘(USB 大容量储存):裸 usbdisk 看设备信�
 net           看网卡:Intel e1000 的 PCI 地址 / BAR / MAC / link / RX-TX 环地址 / 收发包计数
 arp           广播 ARP 问网关 10.0.2.2 的 MAC(顺带验证收发通路),打印应答的 MAC
 ping [a.b.c.d] 发 3 个 ICMP echo(默认网关 10.0.2.2),打印每次应答的 seq/ttl 和汇总
-ip            看本机 IPv4 地址/网关/MAC 和 ARP 缓存表
+ip            看本机 IPv4 配置(地址/掩码/网关/DNS)和 ARP 缓存表
+dhcp          跑一遍 DHCP 客户端(DISCOVER/OFFER/REQUEST/ACK),打印租到的地址/掩码/网关/DNS
+dns <域名>    用 DNS 把域名解析成 IPv4 地址(10.0.2.3:53,查 A 记录)
 date [fmt]    读 CMOS 时钟:裸 date 打日期+时间+星期,加 ymd / mdy / dmy / time 换格式
 style [名字]  换提示符样式:kao(颜文字 (・ω・),报错变 (；ω；),默认)/ plain(朴素 >)/ moe(萌:かいかーねる>,报错带吐槽)/ dos(C:\>)/ c64(READY.);裸 style 看现在用的哪个
 pci [b:s.f]   PCI 总线枚举:裸 pci 列出总线上所有设备,加 0:1.2 这种地址看单台详情

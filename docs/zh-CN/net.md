@@ -1,15 +1,19 @@
 [English](../net.md)
 
-# 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP(ping)
+# 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS
 
-网络栈的第一步——**让网卡能收能发**。这一轮落地了两件事:
+网络栈的第一步——**让网卡能收能发,再一层层往上叠协议**。到目前为止落地了:
 
 1. `kernel/net.asm` 里的 **Intel e1000 驱动**(QEMU 默认网卡):PCI 探测、MMIO 映射、
    MAC/link 读取、RX/TX 描述符环、轮询收发包;
-2. **ARP**(地址解析):广播问"谁是网关 10.0.2.2",把回应的 MAC 记下来——
-   顺便验证了 TX/RX 真的通。
+2. **ARP**(地址解析):广播问"谁是网关 10.0.2.2",把回应的 MAC 记下来,并维护
+   一个 ARP 缓存表;
+3. **IPv4 + ICMP**:拼 IP 头、分发收包、`ping` 网关;
+4. **UDP + DHCP**:从 QEMU 用户网络的 DHCP 服务器租到地址(不再只写死);
+5. **DNS**:把 `example.com` 解析成 IPv4 地址。
 
-shell 里两条命令:`net` 看网卡状态、`arp` 问网关要 MAC。
+shell 命令:`net`(网卡状态)、`arp`(问网关要 MAC)、`ping [a.b.c.d]`、
+`ip`(配置与 ARP 表)、`dhcp`(跑一遍 DHCP 客户端)、`dns <name>`(查 A 记录)。
 
 ## 机制 #1:PCI 找卡 + 映射 MMIO
 
@@ -123,11 +127,58 @@ ping: 3 x ICMP echo -> 10.0.2.2 (32 data bytes)
   reply from 10.0.2.2 seq=3 ttl=64
 ping: 3/3 received
 (・ω・) /> ip
-ip: 10.0.2.15  gw 10.0.2.2
+ip: 10.0.2.15  mask 255.255.255.0  gw 10.0.2.2
+dns 10.0.2.3
   mac 52:54:00:12:34:56
 arp cache: 1
   10.0.2.2 is 52:55:0A:00:02:02
 ```
+
+## 机制 #6:UDP 数据报 + DHCP 客户端
+
+UDP 只做了一层薄封装(IPv4 协议号 17),但 DHCP 要求它会**发广播**:
+
+- **UDP 发**:`net_udp_send(payload=esi, len=ecx, 源端口=eax, 目的端口=ebx,
+  目的 IP=edx)` — 拼 8 字节 UDP 头(长度 = 8 + 载荷,校验和填 0:IPv4 下
+  UDP 校验和可选,填 0 表示"不校验")。载荷上限 1472 字节。
+- **UDP 收**:`net_udp_handle` 把"最后收到的一个数据报"存进单槽
+  (`udp_rx_buf` + 源 IP/源端口/目的端口/长度 + `udp_ready` 标志);
+  `net_udp_wait(eax=期望源端口)` 轮询等匹配的数据报(最长 40 万次轮询)。
+- **DHCP 客户端**:`cmd_dhcp` 按标准四步走:
+  · DISCOVER:源 IP 0.0.0.0(`net_src_zero=1` 临时覆盖)、源端口 68、
+    目的 IP 255.255.255.255、目的端口 67,**以太网广播 MAC**(不走 ARP);
+  · 收到 OFFER(option 53=2):解析 `yiaddr` 和 server identifier(option 54);
+  · REQUEST(option 53=3,带上 option 50 想要的 IP、option 54 服务器 ID);
+  · 收到 ACK(option 53=5):依次解析 option 1(子网掩码)、3(路由器)、
+    6(DNS),更新 `net_our_ip / net_netmask / net_gw_ip / net_dns_ip`,
+    清空 ARP 缓存,打印一行 `dhcp: ACK  ip=… mask=… gw=… dns=…`。
+- 为了让广播包能发出去,`net_ip_send` 增加了两个开关:
+  目的 IP 为 255.255.255.255 时直接填以太网广播 MAC(跳过 ARP);
+  `net_src_zero` 非 0 时源 IP 置 0.0.0.0。`net_ip_handle` 同时接受
+  目的 IP = 本机 / 广播地址,协议号 17 分发给 UDP。
+
+实测输出:
+
+```
+(・ω・) /> dhcp
+dhcp: DHCPDISCOVER ...
+dhcp: OFFER ip=10.0.2.15  server 10.0.2.2
+dhcp: DHCPREQUEST ...
+dhcp: ACK   ip=10.0.2.15  mask=255.255.255.0  gw=10.0.2.2  dns=10.0.2.3
+```
+
+## 机制 #7:DNS 查询(A 记录)
+
+- `dns_build(esi=域名)`:拼 DNS 报文(ID 固定 0x4B4B、flags 0x0100=RD、
+  QDCOUNT=1、把 `a.b.c.d` 点分域名拆成"长度 + 标签"序列、QTYPE=A、
+  QCLASS=IN),存进 `dns_buf`。
+- `net_dns_lookup`:用 UDP 从本地端口 0x4B00 发给 `net_dns_ip:53`,
+  等源端口 53 的应答,`dns_parse` 解析:跳过问题区,按 ANCOUNT 逐条走
+  资源记录(名字可能是压缩指针 0xC0xx,要处理),找第一个 type=1、
+  rdlength=4 的 A 记录,把 4 字节 IP 存进 `net_dns_ans`。
+- `dns <name>` 命令打印 `dns: example.com -> 93.184.216.34`。
+- QEMU 用户网络里 DNS 服务器是 10.0.2.3,slirp 会把查询转发给宿主机 DNS;
+  宿主机离线时表现为 `dns: no reply from 10.0.2.3`(测试里对这种情况做了容错)。
 
 ## 踩过的坑
 
@@ -139,6 +190,14 @@ arp cache: 1
   网关 **确实回了** ICMP echo reply,但内核收不到——问题在环而不是网络。
 - **fast sendkey 会掉键**:用 QEMU monitor 自动敲 root/root 时,按键间隔 < 0.2 秒
   会丢字符(登录失败);间隔 0.3 秒以上才稳。测试脚本里 `type_text` 的 delay 就是这么来的。
+- **广播包不能走 ARP**:255.255.255.255 没有 MAC,硬去 ARP 解析会卡死在
+  "没应答"上;DHCP 的以太网目的地址要直接填 `FF:FF:FF:FF:FF:FF`。
+- **DHCP 的源 IP 得能置 0**:DISCOVER/REQUEST 阶段客户端还没有地址,
+  源 IP 必须是 0.0.0.0,不能偷懒填本机地址,否则服务器可能不理。
+- **UDP 校验和填 0 在 IPv4 下合法**,表示"发送方没算";真要算的话还得拼
+  伪首部(源/目的 IP + 0 + 协议号 + UDP 长度),我们这轮先省了。
+- **DNS 应答里的名字压缩指针**:ANCOUNT 可能 > 1,逐条解析时名字字段可能
+  是 `0xC0xx` 指针而不是标签序列;不处理指针就会把后面的 type/class 读错位。
 
 ## 测试
 
@@ -149,25 +208,29 @@ make test-net
 `tests/qemu_test.py --net` 会断言:启动日志里 `net: e1000 at 0:3.0`、MAC、`link=up`;
 然后执行 `net` 命令(环地址/计数)、`arp` 命令(网关 MAC + 收发包计数)、
 `ping` 命令(3 个 echo 的 seq 1/2/3 应答 + `3/3 received`)、`ip` 命令
-(10.0.2.15 / 网关 / MAC / ARP 缓存表),共 9 项。
+(10.0.2.15 / 网关 / MAC / ARP 缓存表),接着 `dhcp` 命令(完整四步 + 租约参数),
+再跑一次 `ip`(mask/dns 来自租约),最后 `dns example.com`(宿主机能解析时必须
+拿到 IPv4 地址;离线环境允许 `no reply`),共 13 项。
 
 ## 已知限制
 
 - 只有轮询,没有 IRQ;QEMU 不忙时很快,真机忙时可能丢包;
-- 本机 IP、网关都是写死的(QEMU 用户网络 10.0.2.0/24);
+- UDP 只保留"最后收到的一个数据报"(单槽),没有 socket/端口表;
+- DHCP 只做了一次租约获取,没有续租/释放,也不处理 NAK;
+- DNS 只查 A 记录,不做 IPv6/PTR/缓存,不校验事务 ID;
 - 只认 e1000(`8086:100E`);别的网卡(rtl8139、virtio 等)还没有驱动;
 - ARP 缓存只有 4 项,且没有过期时间(满了就不再加新项,靠重启清空);
-- IP 层只收了单播、没处理分片/选项/广播,校验和也不校验(发的时候算,收的时候信);
+- IP 层不做 IP 校验和验证,不处理分片/选项;
 - 收到不认识协议的包直接丢弃,没有回 ICMP 不可达。
 
 ## 下一步
 
-网卡能收发了,后面就按协议一层层往上叠:
+网卡能收发、IP 能通、地址能租之后,还差最后一块硬骨头:
 
 1. ~~ARP 缓存~~(M3 已完成);
-2. ~~IPv4 收包分发 + 校验和 + `ip` 命令~~(M3 已完成);
+2. ~~IPv4 收包分发 + `ip` 命令~~(M3 已完成);
 3. ~~ICMP `ping`~~(M3 已完成);
-4. **UDP + DHCP**:从 QEMU 的 DHCP 服务器(10.0.2.2)要地址,不再写死;
-5. **DNS**:查 `example.com`;
-6. **TCP**:最后一块硬骨头(握手、重传、窗口);
+4. ~~UDP + DHCP:从 QEMU 的 DHCP 服务器(10.0.2.2)租地址~~(M4 已完成);
+5. ~~DNS:查 `example.com`~~(M4 已完成);
+6. **TCP**:握手、重传、窗口(下一块硬骨头);
 7. 再往上就是文本浏览器(lynx/links 风格的移植目标)。

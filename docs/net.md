@@ -1,16 +1,22 @@
 [简体中文](zh-CN/net.md)
 
-# Networking, Part 1: Intel e1000 Driver + ARP + IPv4/ICMP (ping)
+# Networking, Part 1: Intel e1000 Driver + ARP + IPv4/ICMP + UDP/DHCP/DNS
 
-The first step of a network stack: **make the NIC able to receive and transmit**.
-This round lands two things:
+The first steps of a network stack: **make the NIC able to receive and transmit,
+then stack protocols on top, one layer at a time**. So far:
 
 1. an **Intel e1000 driver** in `kernel/net.asm` (QEMU's default NIC): PCI probe,
    MMIO mapping, MAC/link readout, RX/TX descriptor rings, polled send/receive;
 2. **ARP** (address resolution): broadcast "who has gateway 10.0.2.2?", record the
-   MAC that comes back — which also proves TX/RX really work.
+   MAC that comes back, and keep a small ARP cache;
+3. **IPv4 + ICMP**: build IP headers, dispatch received packets, `ping` the gateway;
+4. **UDP + DHCP**: lease an address from QEMU user networking's DHCP server instead
+   of only hard-coding it;
+5. **DNS**: resolve `example.com` into an IPv4 address.
 
-Two shell commands: `net` shows NIC status, `arp` asks the gateway for its MAC.
+Shell commands: `net` (NIC status), `arp` (ask the gateway for its MAC),
+`ping [a.b.c.d]`, `ip` (config + ARP cache), `dhcp` (run the DHCP client once),
+`dns <name>` (A-record lookup).
 
 ## Mechanism #1: find the card via PCI, map its MMIO
 
@@ -137,11 +143,63 @@ ping: 3 x ICMP echo -> 10.0.2.2 (32 data bytes)
   reply from 10.0.2.2 seq=3 ttl=64
 ping: 3/3 received
 (・ω・) /> ip
-ip: 10.0.2.15  gw 10.0.2.2
+ip: 10.0.2.15  mask 255.255.255.0  gw 10.0.2.2
+dns 10.0.2.3
   mac 52:54:00:12:34:56
 arp cache: 1
   10.0.2.2 is 52:55:0A:00:02:02
 ```
+
+## Mechanism #6: UDP datagrams + a DHCP client
+
+UDP is a thin wrapper over IPv4 (protocol 17), but DHCP also wants **broadcast**:
+
+- **UDP send**: `net_udp_send(payload=esi, len=ecx, src port=eax, dst port=ebx,
+  dst IP=edx)` — builds the 8-byte UDP header (length = 8 + payload, checksum 0:
+  under IPv4 a zero UDP checksum means "not computed", which is legal).
+  Payload is capped at 1472 bytes.
+- **UDP receive**: `net_udp_handle` stores the "last received datagram" in a
+  single slot (`udp_rx_buf` + source IP/port, destination port, length and a
+  `udp_ready` flag); `net_udp_wait(eax=expected source port)` polls for a matching
+  datagram (up to 400,000 polls).
+- **DHCP client**: `cmd_dhcp` runs the standard four steps:
+  · DISCOVER: source IP 0.0.0.0 (temporary `net_src_zero=1`), source port 68,
+    destination IP 255.255.255.255, destination port 67, **Ethernet broadcast MAC**
+    (no ARP);
+  · on OFFER (option 53=2): parse `yiaddr` and the server identifier (option 54);
+  · REQUEST (option 53=3) carrying option 50 (requested IP) and option 54 (server id);
+  · on ACK (option 53=5): parse option 1 (subnet mask), 3 (router), 6 (DNS), update
+    `net_our_ip / net_netmask / net_gw_ip / net_dns_ip`, flush the ARP cache, and
+    print `dhcp: ACK  ip=… mask=… gw=… dns=…`.
+- To make broadcast possible, `net_ip_send` gained two switches: when the destination
+  IP is 255.255.255.255 it fills the Ethernet broadcast MAC directly (skipping ARP);
+  when `net_src_zero` is non-zero the source IP is 0.0.0.0. `net_ip_handle` now accepts
+  both "to me" and broadcast destinations and dispatches protocol 17 to UDP.
+
+Real output:
+
+```
+(・ω・) /> dhcp
+dhcp: DHCPDISCOVER ...
+dhcp: OFFER ip=10.0.2.15  server 10.0.2.2
+dhcp: DHCPREQUEST ...
+dhcp: ACK   ip=10.0.2.15  mask=255.255.255.0  gw=10.0.2.2  dns=10.0.2.3
+```
+
+## Mechanism #7: DNS A-record lookup
+
+- `dns_build(esi=name)`: build the DNS message (fixed ID 0x4B4B, flags 0x0100 = RD,
+  QDCOUNT=1, split the dotted name into length+label chunks, QTYPE=A, QCLASS=IN)
+  into `dns_buf`.
+- `net_dns_lookup`: sends the query over UDP from local port 0x4B00 to
+  `net_dns_ip:53`, waits for a reply from source port 53, and `dns_parse` walks it:
+  skip the question section, then iterate ANCOUNT resource records (names may be
+  compression pointers `0xC0xx`, which must be handled), take the first type=1 /
+  rdlength=4 A record and store the 4-byte IP in `net_dns_ans`.
+- `dns <name>` prints `dns: example.com -> 93.184.216.34`.
+- Under QEMU user networking the DNS server is 10.0.2.3; slirp forwards the query to
+  the host's DNS. If the host is offline you get `dns: no reply from 10.0.2.3`
+  (the test tolerates that case).
 
 ## Pitfalls hit along the way
 
@@ -156,6 +214,18 @@ arp cache: 1
 - **Fast sendkey drops keys**: driving QEMU's monitor to type root/root, keystrokes
   less than ~0.2 s apart get lost (login fails); ≥0.3 s apart is stable. That is why
   `type_text` in the test harness uses the delay it does.
+- **Broadcast packets cannot go through ARP**: 255.255.255.255 has no MAC, so an ARP
+  resolution would just block waiting for a reply; DHCP frames fill the Ethernet
+  destination with `FF:FF:FF:FF:FF:FF` directly.
+- **DHCP's source IP must be able to become 0**: during DISCOVER/REQUEST the client
+  has no address yet, so the source IP must be 0.0.0.0 — filling in the local address
+  would make some servers ignore the request.
+- **A zero UDP checksum is legal under IPv4** and means "not computed"; computing it
+  properly would require building the pseudo-header (src/dst IP + 0 + protocol + UDP
+  length), which this round skips.
+- **DNS answers use name compression pointers**: ANCOUNT may be > 1 and a record's
+  name may be a `0xC0xx` pointer instead of a label sequence; not handling it shifts
+  the following type/class fields.
 
 ## Testing
 
@@ -164,25 +234,36 @@ make test-net
 ```
 
 `tests/qemu_test.py --net` asserts that the boot log contains `net: e1000 at 0:3.0`,
-the MAC and `link=up`; then it runs `net` (ring addresses / counters) and `arp`
-(gateway MAC + rx/tx counters).
+the MAC and `link=up`; then it runs `net` (ring addresses / counters), `arp`
+(gateway MAC + rx/tx counters), `ping` (seq 1/2/3 replies + `3/3 received`), `ip`
+(10.0.2.15 / gateway / MAC / ARP cache), `dhcp` (all four steps + lease parameters),
+`ip` again (mask/dns from the lease) and finally `dns example.com` (a real IPv4 answer
+is required when the host can resolve; offline environments may get `no reply`) —
+13 assertions in total.
 
 ## Known limitations
 
 - polling only, no IRQ; fine when QEMU is fast, may drop frames on real hardware;
-- local IP and gateway are hard-coded (QEMU user network 10.0.2.0/24);
+- UDP keeps only the "last received datagram" (a single slot); there is no socket/port
+  table or queue;
+- DHCP only performs a single lease acquisition: no renew/release, no NAK handling;
+- DNS only does A records; no IPv6/PTR, no cache, no transaction-ID validation;
 - only e1000 (`8086:100E`); no rtl8139 / virtio drivers yet;
-- ARP only asks for the gateway; there is no ARP cache table;
-- no ARP expiry, no gratuitous ARP, no neighbor-unreachable handling.
+- the ARP cache has 4 entries and no expiry (when full no new entries are added, a
+  reboot clears it);
+- the IP layer does not validate IP checksums and does not handle fragmentation or
+  options;
+- unknown protocols are silently dropped; no ICMP unreachable is generated.
 
 ## Next
 
-The NIC can receive and transmit now, so the protocol layers go on top:
+The NIC can receive and transmit, IP works, and an address can be leased; one hard
+bone remains:
 
-1. **ARP cache** and ARP for arbitrary addresses (not just the gateway);
-2. **IPv4**: receive dispatch, checksums, an `ip` command;
-3. **ICMP**: `ping 10.0.2.2` (QEMU user networking answers echo);
-4. **UDP + DHCP**: get an address from QEMU's DHCP server (10.0.2.2) instead of
-   hard-coding it;
-5. **DNS**: resolve `example.com`;
-6. **TCP**: the last hard bone (handshake, retransmit, window).
+1. ~~ARP cache~~ (M3 done);
+2. ~~IPv4 receive dispatch + `ip` command~~ (M3 done);
+3. ~~ICMP `ping`~~ (M3 done);
+4. ~~UDP + DHCP: lease an address from QEMU's DHCP server (10.0.2.2)~~ (M4 done);
+5. ~~DNS: resolve `example.com`~~ (M4 done);
+6. **TCP**: handshake, retransmission, windows (the next hard bone);
+7. above that, a text browser (a lynx/links-style porting target).

@@ -957,10 +957,17 @@ net_ip_send:
     cmp ecx, 1480
     ja .fail
     mov eax, [nis_dst]
+    cmp eax, 0xFFFFFFFF
+    jne .unicast
+    ; 广播目的 IP:直接用以太网广播 MAC,不发 ARP
+    mov dword [nis_mac], net_mac_broadcast
+    jmp .have_mac
+.unicast:
     call net_arp_resolve
     test eax, eax
     jz .fail
     mov [nis_mac], eax
+.have_mac:
     ; 以太网头
     mov edi, net_tx_frame
     mov esi, [nis_mac]
@@ -990,7 +997,14 @@ net_ip_send:
     mov eax, [nis_proto]
     mov byte [edi + 23], al
     mov word [edi + 24], 0
+    ; DHCP 等场景允许源 IP 为 0.0.0.0(由 net_src_zero 控制)
+    cmp dword [net_src_zero], 0
+    jne .src_zero
     mov eax, [net_our_ip]
+    jmp .src_done
+.src_zero:
+    xor eax, eax
+.src_done:
     mov [edi + 26], eax
     mov eax, [nis_dst]
     mov [edi + 30], eax
@@ -1049,7 +1063,7 @@ net_icmp_handle:
     ret
 
 ; ---------------------------------------------------------------------------
-;  net_ip_handle:esi=IPv4 帧,eax=帧长 -> 收包分发(目前只做 ICMP)
+;  net_ip_handle:esi=IPv4 帧,eax=帧长 -> 收包分发(ICMP / UDP)
 ; ---------------------------------------------------------------------------
 net_ip_handle:
     pushad
@@ -1059,14 +1073,22 @@ net_ip_handle:
     jne .out
     mov eax, [esi + 30]                ; 目的 IP
     cmp eax, [net_our_ip]
+    je .matched
+    cmp eax, 0xFFFFFFFF                ; 广播包(DHCP 应答等)
     jne .out
+.matched:
     inc dword [net_ip_rx]
     movzx eax, byte [esi + 23]         ; 协议号
     cmp eax, NET_IP_ICMP
     je .icmp
+    cmp eax, NET_IP_UDP
+    je .udp
     jmp .out
 .icmp:
     call net_icmp_handle
+    jmp .out
+.udp:
+    call net_udp_handle
 .out:
     popad
     ret
@@ -1362,9 +1384,19 @@ cmd_ip:
     call term_print
     mov esi, net_our_ip
     call net_print_ip
+    mov esi, ip_msg_mask
+    call term_print
+    mov esi, net_netmask
+    call net_print_ip
     mov esi, ip_msg_gw
     call term_print
     mov esi, net_gw_ip
+    call net_print_ip
+    mov al, 10
+    call term_putc
+    mov esi, ip_msg_dns
+    call term_print
+    mov esi, net_dns_ip
     call net_print_ip
     mov al, 10
     call term_putc
@@ -1419,6 +1451,637 @@ cmd_ip:
     popad
     ret
 
+; ---------------------------------------------------------------------------
+;  M4:UDP + DHCP + DNS
+;    UDP:收发 + 一个"最后收到的数据报"槽(够 DHCP/DNS 用)
+;    DHCP:用 UDP 67/68 走 DISCOVER/OFFER/REQUEST/ACK,拿回地址/掩码/网关/DNS
+;    DNS :用 UDP 53 发 A 记录查询,把域名解析成 IP
+; ---------------------------------------------------------------------------
+NET_UDP_PORT_DHCP_SERVER equ 67
+NET_UDP_PORT_DHCP_CLIENT equ 68
+NET_UDP_PORT_DNS        equ 53
+NET_UDP_DNS_LOCAL_PORT  equ 0x4B00
+
+; ---------------------------------------------------------------------------
+;  net_udp_send:esi=数据,ecx=长度,eax=源端口,ebx=目的端口,edx=目的 IP
+;    -> eax=0 成功 / 1 失败;UDP 校验和填 0(IPv4 下合法,接收方也不校验)
+; ---------------------------------------------------------------------------
+net_udp_send:
+    pushad
+    mov [us_payload], esi
+    mov [us_len], ecx
+    mov [us_sport], eax
+    mov [us_dport], ebx
+    mov [us_dst], edx
+    cmp ecx, 1472
+    ja .fail
+    mov edi, udp_buf
+    mov eax, [us_sport]
+    mov byte [edi], ah
+    mov byte [edi + 1], al
+    mov eax, [us_dport]
+    mov byte [edi + 2], ah
+    mov byte [edi + 3], al
+    mov eax, [us_len]
+    add eax, 8
+    mov byte [edi + 4], ah
+    mov byte [edi + 5], al
+    mov word [edi + 6], 0
+    add edi, 8
+    mov esi, [us_payload]
+    mov ecx, [us_len]
+    rep movsb
+    mov esi, udp_buf
+    mov ecx, [us_len]
+    add ecx, 8
+    mov edx, NET_IP_UDP
+    mov ebx, [us_dst]
+    call net_ip_send
+    mov [us_ret], eax
+    popad
+    mov eax, [us_ret]
+    ret
+.fail:
+    mov dword [us_ret], 1
+    popad
+    mov eax, 1
+    ret
+
+; ---------------------------------------------------------------------------
+;  net_udp_handle:esi=IPv4 帧 -> 把 UDP 载荷存进"最后收到的数据报"槽
+; ---------------------------------------------------------------------------
+net_udp_handle:
+    pushad
+    mov [udp_ip_hdr], esi
+    movzx eax, byte [esi + 14]
+    and eax, 0x0F
+    shl eax, 2
+    add eax, 14
+    mov edi, esi
+    add edi, eax
+    ; 源/目的端口(大端 -> 数值)
+    movzx eax, word [edi]
+    xchg al, ah
+    mov [udp_src_port], ax
+    movzx eax, word [edi + 2]
+    xchg al, ah
+    mov [udp_dst_port], ax
+    movzx eax, word [edi + 4]
+    xchg al, ah
+    sub eax, 8
+    jbe .done
+    cmp eax, 2048
+    jbe .len_ok
+    mov eax, 2048
+.len_ok:
+    mov [udp_payload_len], eax
+    mov ecx, eax
+    lea esi, [edi + 8]
+    mov edi, udp_rx_buf
+    rep movsb
+    mov esi, [udp_ip_hdr]
+    mov eax, [esi + 26]
+    mov [udp_src_ip], eax
+    mov dword [udp_ready], 1
+    inc dword [udp_rx_cnt]
+.done:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  net_udp_wait:eax=期望的源端口 -> 等一个数据报;成功 eax=载荷长度(0=超时)
+; ---------------------------------------------------------------------------
+net_udp_wait:
+    pushad
+    mov [uw_port], eax
+    mov dword [uw_tries], 400000
+.loop:
+    cmp dword [udp_ready], 0
+    je .poll
+    movzx eax, word [udp_src_port]
+    cmp eax, [uw_port]
+    jne .drop
+    mov dword [udp_ready], 0
+    mov eax, [udp_payload_len]
+    mov [uw_ret], eax
+    popad
+    mov eax, [uw_ret]
+    ret
+.drop:
+    mov dword [udp_ready], 0
+.poll:
+    call net_poll_frame
+    dec dword [uw_tries]
+    jnz .loop
+    mov dword [uw_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  dhcp_opt:esi=DHCP 载荷起始(含 magic),edx=选项号
+;    -> eax=选项数据指针(0=没有),ecx=选项长度
+; ---------------------------------------------------------------------------
+dhcp_opt:
+    pushad
+    mov [do_buf], esi
+    mov [do_code], edx
+    mov esi, [do_buf]
+    add esi, 240
+    mov ecx, [udp_payload_len]
+    sub ecx, 240
+    jbe .none
+.loop:
+    movzx eax, byte [esi]
+    test eax, eax
+    jz .none
+    cmp eax, 255
+    je .none
+    inc esi
+    movzx ebx, byte [esi]
+    inc esi
+    cmp eax, [do_code]
+    je .found
+    add esi, ebx
+    jmp .loop
+.found:
+    mov [do_ret], esi
+    mov [do_retlen], ebx
+    popad
+    mov eax, [do_ret]
+    mov ecx, [do_retlen]
+    ret
+.none:
+    mov dword [do_ret], 0
+    popad
+    xor eax, eax
+    xor ecx, ecx
+    ret
+
+; ---------------------------------------------------------------------------
+;  dhcp_build:al=消息类型(1=DISCOVER / 3=REQUEST) -> 构造 dhcp_buf
+;    REQUEST 时用 dhcp_req_ip / dhcp_server_id 填充 option 50/54
+; ---------------------------------------------------------------------------
+dhcp_build:
+    pushad
+    mov [db_type], al
+    mov edi, dhcp_buf
+    mov ecx, 240
+    xor eax, eax
+    rep stosb
+    mov byte [dhcp_buf + 0], 1
+    mov byte [dhcp_buf + 1], 1
+    mov byte [dhcp_buf + 2], 6
+    mov eax, [dhcp_xid]
+    mov [dhcp_buf + 4], eax
+    mov word [dhcp_buf + 10], 0x0080      ; flags = 0x8000(要大端存储)
+    mov eax, [net_mac_bytes]
+    mov [dhcp_buf + 28], eax
+    mov ax, [net_mac_bytes + 4]
+    mov [dhcp_buf + 32], ax
+    mov eax, 0x63538263                   ; magic cookie: 63 82 53 63
+    mov [dhcp_buf + 236], eax
+    mov edi, dhcp_buf + 240
+    mov al, 53
+    stosb
+    mov al, 1
+    stosb
+    mov al, [db_type]
+    stosb
+    cmp al, 1
+    jne .request
+    ; DISCOVER:参数请求列表(子网掩码/路由器/DNS)
+    mov al, 55
+    stosb
+    mov al, 3
+    stosb
+    mov al, 1
+    stosb
+    mov al, 3
+    stosb
+    mov al, 6
+    stosb
+    jmp .end
+.request:
+    mov al, 50
+    stosb
+    mov al, 4
+    stosb
+    mov eax, [dhcp_req_ip]
+    stosd
+    mov al, 54
+    stosb
+    mov al, 4
+    stosb
+    mov eax, [dhcp_server_id]
+    stosd
+.end:
+    mov al, 255
+    stosb
+    mov eax, edi
+    sub eax, dhcp_buf
+    mov [dhcp_len], eax
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  dhcp_send:把 dhcp_buf 发给 255.255.255.255:67(源端口 68,源 IP 0.0.0.0)
+; ---------------------------------------------------------------------------
+dhcp_send:
+    pushad
+    mov dword [net_src_zero], 1
+    mov esi, dhcp_buf
+    mov ecx, [dhcp_len]
+    mov eax, NET_UDP_PORT_DHCP_CLIENT
+    mov ebx, NET_UDP_PORT_DHCP_SERVER
+    mov edx, 0xFFFFFFFF
+    call net_udp_send
+    mov dword [net_src_zero], 0
+    mov [dhcp_ret], eax
+    popad
+    mov eax, [dhcp_ret]
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_dhcp:shell 命令 dhcp —— 完整走一遍 DISCOVER/OFFER/REQUEST/ACK
+; ---------------------------------------------------------------------------
+cmd_dhcp:
+    pushad
+    cmp dword [net_present], 0
+    je .absent
+    call pit_get_ticks
+    xor eax, 0x4B4B0000
+    mov [dhcp_xid], eax
+    mov dword [udp_ready], 0
+    ; ---- DISCOVER ----
+    mov al, 1
+    call dhcp_build
+    mov esi, dhcp_msg_discover
+    call term_print
+    call dhcp_send
+    mov eax, NET_UDP_PORT_DHCP_SERVER
+    call net_udp_wait
+    test eax, eax
+    jz .timeout
+    mov esi, udp_rx_buf
+    mov edx, 53
+    call dhcp_opt
+    test eax, eax
+    jz .timeout
+    cmp byte [eax], 2                     ; OFFER
+    jne .timeout
+    mov eax, [udp_rx_buf + 16]            ; yiaddr
+    mov [dhcp_req_ip], eax
+    mov esi, udp_rx_buf
+    mov edx, 54                           ; server identifier
+    call dhcp_opt
+    test eax, eax
+    jz .timeout
+    mov eax, [eax]
+    mov [dhcp_server_id], eax
+    ; 打印 OFFER
+    mov al, COL_OK
+    call term_set_color
+    mov esi, dhcp_msg_offer
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    mov eax, [dhcp_req_ip]
+    mov [tmp_ip], eax
+    mov esi, tmp_ip
+    call net_print_ip
+    mov esi, dhcp_msg_server
+    call term_print
+    mov esi, dhcp_server_id
+    call net_print_ip
+    mov al, 10
+    call term_putc
+    ; ---- REQUEST ----
+    mov dword [udp_ready], 0
+    mov al, 3
+    call dhcp_build
+    mov esi, dhcp_msg_request
+    call term_print
+    call dhcp_send
+    mov eax, NET_UDP_PORT_DHCP_SERVER
+    call net_udp_wait
+    test eax, eax
+    jz .timeout
+    mov esi, udp_rx_buf
+    mov edx, 53
+    call dhcp_opt
+    test eax, eax
+    jz .timeout
+    cmp byte [eax], 5                     ; ACK
+    jne .timeout
+    ; ---- 解析 ACK 里的配置 ----
+    mov eax, [udp_rx_buf + 16]
+    mov [net_our_ip], eax
+    mov esi, udp_rx_buf
+    mov edx, 1                            ; subnet mask
+    call dhcp_opt
+    test eax, eax
+    jz .no_mask
+    mov eax, [eax]
+    mov [net_netmask], eax
+.no_mask:
+    mov esi, udp_rx_buf
+    mov edx, 3                            ; router
+    call dhcp_opt
+    test eax, eax
+    jz .no_gw
+    mov eax, [eax]
+    mov [net_gw_ip], eax
+.no_gw:
+    mov esi, udp_rx_buf
+    mov edx, 6                            ; DNS
+    call dhcp_opt
+    test eax, eax
+    jz .no_dns
+    mov eax, [eax]
+    mov [net_dns_ip], eax
+.no_dns:
+    mov dword [net_arp_used], 0           ; 地址可能变了,ARP 缓存清空
+    mov al, COL_OK
+    call term_set_color
+    mov esi, dhcp_msg_ack
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    mov esi, dhcp_msg_ip
+    call term_print
+    mov esi, net_our_ip
+    call net_print_ip
+    mov esi, dhcp_msg_mask
+    call term_print
+    mov esi, net_netmask
+    call net_print_ip
+    mov esi, dhcp_msg_gw
+    call term_print
+    mov esi, net_gw_ip
+    call net_print_ip
+    mov esi, dhcp_msg_dns
+    call term_print
+    mov esi, net_dns_ip
+    call net_print_ip
+    mov al, 10
+    call term_putc
+    popad
+    ret
+.timeout:
+    mov al, COL_ERR
+    call term_set_color
+    mov esi, dhcp_msg_timeout
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    popad
+    ret
+.absent:
+    mov al, COL_ERR
+    call term_set_color
+    mov esi, net_msg_absent
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  dns_build:构造 A 记录查询;esi=域名 -> 填 dns_buf,返回 dns_len
+; ---------------------------------------------------------------------------
+dns_build:
+    pushad
+    mov [dnb_name], esi
+    mov edi, dns_buf
+    mov byte [edi + 0], 0x4B
+    mov byte [edi + 1], 0x4B
+    mov byte [edi + 2], 0x01              ; flags: RD
+    mov byte [edi + 3], 0x00
+    mov byte [edi + 4], 0x00              ; QDCOUNT = 1
+    mov byte [edi + 5], 0x01
+    mov dword [edi + 6], 0
+    add edi, 12
+    mov esi, [dnb_name]
+.label_loop:
+    mov ebx, esi
+.scan:
+    mov al, [ebx]
+    test al, al
+    jz .label_end
+    cmp al, ' '
+    je .label_end
+    cmp al, '.'
+    je .label_end
+    inc ebx
+    jmp .scan
+.label_end:
+    mov ecx, ebx
+    sub ecx, esi
+    test ecx, ecx
+    jz .qname_done
+    cmp ecx, 63
+    jbe .ok
+    mov ecx, 63
+.ok:
+    mov eax, ecx
+    stosb
+    rep movsb
+    mov esi, ebx
+    cmp byte [esi], '.'
+    jne .qname_done
+    inc esi
+    jmp .label_loop
+.qname_done:
+    xor eax, eax
+    stosb                                 ; 结尾 0
+    mov word [edi], 0x0100                ; QTYPE=1(A) 大端 -> 内存 00 01
+    add edi, 2
+    mov word [edi], 0x0100                ; QCLASS=1(IN) 大端
+    add edi, 2
+    mov eax, edi
+    sub eax, dns_buf
+    mov [dns_len], eax
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  dns_parse:解析 udp_rx_buf 里的 DNS 应答,取第一个 A 记录 -> eax=IP/0
+; ---------------------------------------------------------------------------
+dns_parse:
+    pushad
+    mov esi, udp_rx_buf
+    movzx eax, word [esi + 6]             ; ANCOUNT(大端)
+    xchg al, ah
+    mov [dns_ancount], eax
+    test eax, eax
+    jz .fail
+    mov esi, udp_rx_buf
+    add esi, 12
+.skip_qname:
+    movzx eax, byte [esi]
+    test eax, eax
+    jz .qname_end
+    cmp al, 0xC0
+    jae .qname_ptr
+    inc esi
+    add esi, eax
+    jmp .skip_qname
+.qname_ptr:
+    add esi, 2
+    jmp .answers
+.qname_end:
+    inc esi
+.answers:
+    add esi, 4                            ; qtype + qclass
+    xor ecx, ecx
+.answer_loop:
+    cmp ecx, [dns_ancount]
+    jae .fail
+    ; name(指针或标签)
+.answer_name:
+    movzx eax, byte [esi]
+    test eax, eax
+    jz .name_end
+    cmp al, 0xC0
+    jae .name_ptr
+    inc esi
+    add esi, eax
+    jmp .answer_name
+.name_ptr:
+    add esi, 2
+    jmp .type
+.name_end:
+    inc esi
+.type:
+    movzx eax, word [esi]
+    xchg al, ah
+    mov [dns_type], eax
+    add esi, 2
+    add esi, 2                            ; class
+    add esi, 4                            ; ttl
+    movzx eax, word [esi]                 ; rdlength
+    xchg al, ah
+    mov [dns_rdlen], eax
+    add esi, 2
+    cmp dword [dns_type], 1
+    jne .next
+    cmp dword [dns_rdlen], 4
+    jne .next
+    mov eax, [esi]
+    mov [net_dns_ans], eax
+    mov dword [dns_ret], 1
+    popad
+    mov eax, 1
+    ret
+.next:
+    add esi, [dns_rdlen]
+    inc ecx
+    jmp .answer_loop
+.fail:
+    mov dword [dns_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  net_dns_lookup:esi=域名 -> eax=1 成功(IP 在 net_dns_ans)/0 失败
+; ---------------------------------------------------------------------------
+net_dns_lookup:
+    pushad
+    call dns_build
+    mov dword [udp_ready], 0
+    mov esi, dns_buf
+    mov ecx, [dns_len]
+    mov eax, NET_UDP_DNS_LOCAL_PORT
+    mov ebx, NET_UDP_PORT_DNS
+    mov edx, [net_dns_ip]
+    call net_udp_send
+    test eax, eax
+    jnz .fail
+    mov eax, NET_UDP_PORT_DNS
+    call net_udp_wait
+    test eax, eax
+    jz .fail
+    call dns_parse
+    mov [dns_ret], eax
+    popad
+    mov eax, [dns_ret]
+    ret
+.fail:
+    mov dword [dns_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_dns:shell 命令 dns <域名> —— 查 A 记录并打印
+; ---------------------------------------------------------------------------
+cmd_dns:
+    pushad
+    cmp dword [net_present], 0
+    je .absent
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .usage
+    call net_dns_lookup
+    test eax, eax
+    jz .fail
+    mov al, COL_OK
+    call term_set_color
+    mov esi, dns_msg_head
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    mov esi, [cmd_arg]
+.name_loop:
+    mov al, [esi]
+    test al, al
+    jz .name_done
+    cmp al, ' '
+    je .name_done
+    call term_putc
+    inc esi
+    jmp .name_loop
+.name_done:
+    mov esi, dns_msg_arrow
+    call term_print
+    mov esi, net_dns_ans
+    call net_print_ip
+    mov al, 10
+    call term_putc
+    popad
+    ret
+.fail:
+    mov al, COL_ERR
+    call term_set_color
+    mov esi, dns_msg_fail
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    mov al, 10
+    call term_putc
+    popad
+    ret
+.usage:
+    mov esi, dns_msg_usage
+    call term_print
+    popad
+    ret
+.absent:
+    mov al, COL_ERR
+    call term_set_color
+    mov esi, net_msg_absent
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  net_udp_handle 的辅助:记录当前帧的 IP 头指针(供上面取源 IP)
+;    handle 入口保存 esi,避免改动寄存器
+; ---------------------------------------------------------------------------
 ; ---------------------------------------------------------------------------
 ;  数据
 ; ---------------------------------------------------------------------------
@@ -1537,8 +2200,70 @@ np_msg_usage     db 'usage: ping [a.b.c.d]', 10, 0
 np_msg_sendfail  db 'ping: send failed (no ARP reply?)', 10, 0
 
 ip_msg_head      db 'ip: ', 0
+ip_msg_mask      db '  mask ', 0
 ip_msg_gw        db '  gw ', 0
+ip_msg_dns       db 'dns ', 0
 ip_msg_mac       db '  mac ', 0
 ip_msg_arp       db 'arp cache: ', 0
 ip_msg_row       db '  ', 0
 ip_msg_is        db ' is ', 0
+
+; ---- M4:UDP/DHCP/DNS 用到的数据 ----
+net_netmask      db 255, 255, 255, 0
+net_dns_ip       db 10, 0, 2, 3
+net_dns_lease    dd 0
+net_src_zero     dd 0
+udp_buf          times 1600 db 0
+udp_rx_buf       times 2048 db 0
+udp_src_ip       dd 0
+udp_src_port     dw 0
+udp_dst_port     dw 0
+udp_payload_len  dd 0
+udp_ready        dd 0
+udp_rx_cnt       dd 0
+udp_tx_cnt       dd 0
+udp_ip_hdr       dd 0
+us_payload       dd 0
+us_len           dd 0
+us_sport         dd 0
+us_dport         dd 0
+us_dst           dd 0
+us_ret           dd 0
+uw_port          dd 0
+uw_tries         dd 0
+uw_ret           dd 0
+do_buf           dd 0
+do_code          dd 0
+do_ret           dd 0
+do_retlen        dd 0
+dhcp_buf         times 600 db 0
+dhcp_len         dd 0
+dhcp_xid         dd 0
+dhcp_req_ip      dd 0
+dhcp_server_id   dd 0
+dhcp_ret         dd 0
+db_type          db 0
+tmp_ip           dd 0
+dns_buf          times 600 db 0
+dns_len          dd 0
+dns_ancount      dd 0
+dns_type         dd 0
+dns_rdlen        dd 0
+dns_ret          dd 0
+net_dns_ans      dd 0
+dnb_name         dd 0
+
+dhcp_msg_discover db 'dhcp: DHCPDISCOVER ...', 10, 0
+dhcp_msg_offer    db 'dhcp: OFFER ip=', 0
+dhcp_msg_server   db '  server ', 0
+dhcp_msg_request  db 'dhcp: DHCPREQUEST ...', 10, 0
+dhcp_msg_ack      db 'dhcp: ACK ', 0
+dhcp_msg_ip       db '  ip=', 0
+dhcp_msg_mask     db '  mask=', 0
+dhcp_msg_gw       db '  gw=', 0
+dhcp_msg_dns      db '  dns=', 0
+dhcp_msg_timeout  db 'dhcp: timeout, no DHCP reply (10.0.2.2:67)', 10, 0
+dns_msg_head      db 'dns: ', 0
+dns_msg_arrow     db ' -> ', 0
+dns_msg_fail      db 'dns: no reply from ', 0
+dns_msg_usage     db 'usage: dns <name>', 10, 0

@@ -4962,6 +4962,8 @@ n_net    db 'net', 0
 n_arp    db 'arp', 0
 n_ping   db 'ping', 0
 n_ip     db 'ip', 0
+n_dhcp   db 'dhcp', 0
+n_dns    db 'dns', 0
 n_shell  db 'shell', 0
 n_ps     db 'ps', 0
 n_fork   db 'fork', 0
@@ -5125,6 +5127,8 @@ cmd_table:
     dd n_arp,    cmd_arp
     dd n_ping,   cmd_ping
     dd n_ip,     cmd_ip
+    dd n_dhcp,   cmd_dhcp
+    dd n_dns,    cmd_dns
     dd n_shell,  cmd_shell
     dd n_ps,     cmd_ps
     dd n_fork,   cmd_fork
@@ -5300,7 +5304,9 @@ msg_help db \
     'net           Intel e1000 NIC: BAR / MAC / link / RX-TX ring status', 10, \
     'arp           broadcast an ARP request for the gateway (10.0.2.2) and show the reply', 10, \
     'ping [a.b.c.d] send 3 ICMP echo requests (default: gateway 10.0.2.2)', 10, \
-    'ip            show IPv4 config and the ARP cache table', 10, \
+    'ip            show IPv4 config (ip/mask/gw/dns) and the ARP cache table', 10, \
+    'dhcp          run the DHCP client (DISCOVER/OFFER/REQUEST/ACK) and show the lease', 10, \
+    'dns <name>    resolve a host name to an IPv4 address via DNS (10.0.2.3:53)', 10, \
     'tty           console TTY: state / on / off (ANSI) / ascii / utf8 / esc (ESC demo)', 10, \
     'whoami        print the current login user and uid', 10, \
     'su <user>     switch user (super only; no password prompt)', 10, \

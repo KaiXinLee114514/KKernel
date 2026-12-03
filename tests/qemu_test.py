@@ -1278,6 +1278,37 @@ def main() -> int:
                             has("ip: 10.0.2.15") and has("gw 10.0.2.2") and
                             has("arp cache:") and has("10.0.2.2 is 52:55:0A:00:02:02"),
                             "ip: 10.0.2.15  gw 10.0.2.2 ... arp cache: 1"))
+
+            # ---- M4:UDP + DHCP(QEMU user 网络自带 DHCP 服务器,地址 10.0.2.2:67)----
+            net_run("dhcp", 5.0)
+            results.append(("dhcp:完成 DISCOVER / OFFER / REQUEST / ACK",
+                            has("dhcp: OFFER") and has("dhcp: ACK"),
+                            "dhcp: OFFER ip=10.0.2.15  server 10.0.2.2 / dhcp: ACK ..."))
+            results.append(("dhcp:租约参数正确(ip / mask / gw / dns)",
+                            has("ip=10.0.2.15") and has("mask=255.255.255.0") and
+                            has("gw=10.0.2.2") and has("dns=10.0.2.3"),
+                            "dhcp: ACK  ip=10.0.2.15  mask=255.255.255.0  gw=10.0.2.2  dns=10.0.2.3"))
+            net_run("ip", 1.5)
+            results.append(("ip 命令:mask / dns 来自 DHCP 租约",
+                            has("mask 255.255.255.0") and has("dns 10.0.2.3"),
+                            "ip: 10.0.2.15  mask 255.255.255.0  gw 10.0.2.2 ... dns 10.0.2.3"))
+
+            # ---- M4:DNS(slirp 把 10.0.2.3:53 的查询转发给宿主机 DNS)----
+            # 宿主机能不能解析决定强断言还是只检查命令有输出:CI/离线环境不该挂。
+            host_online = False
+            try:
+                socket.getaddrinfo("example.com", 80)
+                host_online = True
+            except Exception:
+                pass
+            net_run("dns example.com", 6.0)
+            if host_online:
+                results.append(("dns:把 example.com 解析成 IPv4 地址",
+                                has("dns: example.com -> ") and not has("dns: no reply"),
+                                "dns: example.com -> 93.184.216.34"))
+            else:
+                results.append(("dns:发出查询并打印结果(宿主机离线,允许 no reply)",
+                                has("dns: example.com"), "dns: ..."))
             return report(results)
 
         if k64_mode:
