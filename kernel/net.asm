@@ -284,9 +284,12 @@ net_init:
     call net_write
 
     ; ---- 开 RX/TX ----
-    ; RCTL:EN | BAM(收广播) | SECRC(硬件剥 CRC) | BSIZE=2048(2<<16)
+    ; RCTL:EN | BAM(收广播) | SECRC(硬件剥 CRC) | BSIZE=2048
+    ;   注意 BSIZE 是 bits16-17:00=2048/01=1024/10=512/11=256 字节。
+    ;   之前误写成 0x04028002(=BSIZE 10=512 字节缓冲),导致 >512 字节的帧
+    ;   被 DMA 截断、接收缓冲后半段是旧数据/0,浏览器页面一长就渲染缺字。
     mov edx, E1000_RCTL
-    mov eax, 0x04028002
+    mov eax, 0x04008002
     call net_write
     ; TCTL:EN | PSP(填充到 64 字节) | CT=0x10 | COLD=0x40
     mov edx, E1000_TCTL
@@ -2698,6 +2701,8 @@ cmd_tcp:
 ;    实体解码,按 78 列折行输出。
 ; ===========================================================================
 HTTP_REQ_MAX   equ 512
+HTTP_MAX_LINKS equ 16
+HTTP_LINK_SIZE equ 96
 
 ; ---------------------------------------------------------------------------
 ;  http_append:esi=源字符串,edi=目标 → edi 前移(用于拼请求)
@@ -3158,6 +3163,17 @@ http_tag_handle:
     call term_print
     jmp .out
 .no_img:
+    ; <a href=...> → 收集链接并显示 [n]
+    mov esi, hr_tag_buf
+    mov edi, http_t_a
+    call http_tag_eq
+    test eax, eax
+    jz .no_a
+    cmp dword [hr_tag_end], 0
+    jne .out
+    call http_link_add
+    jmp .out
+.no_a:
     ; 块级标签:p/div/li/ul/tr/table/h1..h6 → 换行
     mov esi, hr_tag_buf
     mov edi, http_t_block
@@ -3216,6 +3232,7 @@ http_render:
     mov dword [hr_space], 1
     mov dword [hr_tag_end], 0
     mov dword [hr_tag_len], 0
+    mov dword [http_link_count], 0
     xor ebx, ebx
 .loop:
     cmp ebx, [hr_len]
@@ -3302,7 +3319,7 @@ http_render:
     mov dword [hr_tag_end], 1
     jmp .loop
 .tag_store:
-    cmp dword [hr_tag_len], 30
+    cmp dword [hr_tag_len], 92
     jae .loop
     mov edi, hr_tag_buf
     add edi, [hr_tag_len]
@@ -3322,20 +3339,377 @@ http_render:
     ret
 
 ; ---------------------------------------------------------------------------
-;  cmd_browse:shell 命令 browse <url> —— 抓一个 HTTP 页面并渲染成文本
+;  ; ---------------------------------------------------------------------------
+;  http_put_dec:eax=十进制值 → 经 http_put 输出(维护列/折行)
+;    破坏 eax/ebx/ecx/edx
 ; ---------------------------------------------------------------------------
-cmd_browse:
-    pushad
-    cmp dword [net_present], 0
-    je .absent
-    mov esi, [cmd_arg]
-    cmp byte [esi], 0
-    je .usage
-    call http_parse
+http_put_dec:
+    mov ebx, 10
+    xor ecx, ecx
+.pd_loop:
+    xor edx, edx
+    div ebx
+    push edx
+    inc ecx
     test eax, eax
-    jz .usage
+    jnz .pd_loop
+.pd_pop:
+    pop eax
+    add al, '0'
+    call http_put
+    dec ecx
+    jnz .pd_pop
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_append_dec:eax=值,edi=目标 → 十进制追加到 [edi],edi 前移
+;    破坏 eax/ebx/ecx/edx
+; ---------------------------------------------------------------------------
+http_append_dec:
+    mov ebx, 10
+    xor ecx, ecx
+.apd_loop:
+    xor edx, edx
+    div ebx
+    push edx
+    inc ecx
+    test eax, eax
+    jnz .apd_loop
+.apd_pop:
+    pop eax
+    add al, '0'
+    stosb
+    dec ecx
+    jnz .apd_pop
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_strcpy:esi=源,edi=目标(含 NUL)
+; ---------------------------------------------------------------------------
+http_strcpy:
+    pushad
+    mov [hs_src], esi
+    mov [hs_dst], edi
+    mov esi, [hs_src]
+    mov edi, [hs_dst]
+.loop:
+    lodsb
+    stosb
+    test al, al
+    jnz .loop
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_link_add:从当前 <a ...> 标签里取 href,存进链接表并输出 "[n] "
+;    -> eax=1 成功 / 0 无链接或已满
+; ---------------------------------------------------------------------------
+http_link_add:
+    pushad
+    ; 找 '='
+    mov esi, hr_tag_buf
+.scan:
+    mov al, [esi]
+    test al, al
+    jz .fail
+    cmp al, '='
+    je .val
+    inc esi
+    jmp .scan
+.val:
+    inc esi
+    cmp byte [esi], '"'
+    jne .q2
+    inc esi
+    jmp .copy
+.q2:
+    cmp byte [esi], 39
+    jne .copy
+    inc esi
+.copy:
+    mov edi, http_link_tmp
+.cp:
+    mov al, [esi]
+    test al, al
+    jz .cp_done
+    cmp al, '"'
+    je .cp_done
+    cmp al, 39
+    je .cp_done
+    cmp al, '>'
+    je .cp_done
+    mov [edi], al
+    inc edi
+    inc esi
+    jmp .cp
+.cp_done:
+    mov byte [edi], 0
+    cmp byte [http_link_tmp], 0
+    je .fail
+    cmp dword [http_link_count], HTTP_MAX_LINKS
+    jae .fail
+    mov eax, [http_link_count]
+    imul eax, HTTP_LINK_SIZE
+    mov edi, http_link_tab
+    add edi, eax
+    mov esi, http_link_tmp
+.cp2:
+    lodsb
+    stosb
+    test al, al
+    jnz .cp2
+    inc dword [http_link_count]
+    ; 输出 "[n] "
+    mov al, '['
+    call http_put
+    mov eax, [http_link_count]
+    call http_put_dec
+    mov al, ']'
+    call http_put
+    mov al, ' '
+    call http_put
+    mov dword [hla_ret], 1
+    popad
+    mov eax, 1
+    ret
+.fail:
+    mov dword [hla_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_resolve:esi=href,edi=输出缓冲 → 拼成 http://host[:port]/path 形式的
+;    完整 URL(支持绝对 URL / 根相对 / 普通相对路径) -> eax=1/0
+; ---------------------------------------------------------------------------
+http_resolve:
+    pushad
+    mov [hrs_href], esi
+    mov [hrs_dst], edi
+    ; 绝对 URL?
+    cmp byte [esi], 'h'
+    jne .relative
+    cmp byte [esi + 1], 't'
+    jne .relative
+    cmp byte [esi + 2], 't'
+    jne .relative
+    cmp byte [esi + 3], 'p'
+    jne .relative
+    mov edi, [hrs_dst]
+    call http_strcpy
+    mov dword [hrs_ret], 1
+    jmp .done
+.relative:
+    mov edi, [hrs_dst]
+    mov esi, http_abs_prefix
+    call http_append
+    mov esi, http_last_host
+    call http_append
+    movzx eax, word [http_last_port]
+    cmp eax, 80
+    je .no_port
+    mov al, ':'
+    stosb
+    movzx eax, word [http_last_port]
+    call http_append_dec
+.no_port:
+    ; href 以 '/' 开头 = 根相对:直接追加,不拼目录
+    mov esi, [hrs_href]
+    cmp byte [esi], '/'
+    jne .need_dir
+    call http_append
+    mov dword [hrs_ret], 1
+    jmp .done
+.need_dir:
+    ; 目录部分 = http_last_path 到最后一个 '/'(含)
+    mov esi, http_last_path
+    xor ebx, ebx
+    xor ecx, ecx
+.dir_scan:
+    mov al, [esi + ecx]
+    test al, al
+    jz .dir_done
+    cmp al, '/'
+    jne .dir_next
+    mov ebx, ecx
+.dir_next:
+    inc ecx
+    jmp .dir_scan
+.dir_done:
+    xor ecx, ecx
+.dir_copy:
+    cmp ecx, ebx
+    ja .dir_copied
+    mov esi, http_last_path
+    mov al, [esi + ecx]
+    stosb
+    inc ecx
+    jmp .dir_copy
+.dir_copied:
+    mov esi, [hrs_href]
+    call http_append
+    mov dword [hrs_ret], 1
+.done:
+    popad
+    mov eax, [hrs_ret]
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_set_url:esi=URL 字符串 → http_host/http_port/http_path -> eax=1/0
+;    内部借助 http_parse(它读 [cmd_arg]),临时替换 cmd_arg
+; ---------------------------------------------------------------------------
+http_set_url:
+    pushad
+    mov eax, [cmd_arg]
+    mov [http_saved_arg], eax
+    mov [cmd_arg], esi
+    call http_parse
+    mov ecx, [http_saved_arg]
+    mov [cmd_arg], ecx
+    mov [hsu_ret], eax
+    popad
+    mov eax, [hsu_ret]
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_status_code:从 tcp_rx_buf 响应头取状态码 -> eax(0=不是 HTTP)
+; ---------------------------------------------------------------------------
+http_status_code:
+    pushad
+    mov esi, tcp_rx_buf
+    cmp byte [esi], 'H'
+    jne .no
+    cmp byte [esi + 1], 'T'
+    jne .no
+    cmp byte [esi + 2], 'T'
+    jne .no
+    cmp byte [esi + 3], 'P'
+    jne .no
+.find_sp:
+    cmp byte [esi], 0
+    je .no
+    cmp byte [esi], ' '
+    je .sp
+    inc esi
+    jmp .find_sp
+.sp:
+    inc esi
+    xor eax, eax
+    mov ecx, 3
+.digit:
+    movzx edx, byte [esi]
+    cmp dl, '0'
+    jb .done
+    cmp dl, '9'
+    ja .done
+    imul eax, eax, 10
+    sub edx, '0'
+    add eax, edx
+    inc esi
+    dec ecx
+    jnz .digit
+.done:
+    mov [hsc_ret], eax
+    popad
+    mov eax, [hsc_ret]
+    ret
+.no:
+    mov dword [hsc_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_location:3xx 且带 Location 头时,把目标 URL 拷到 http_target -> eax=1/0
+; ---------------------------------------------------------------------------
+http_location:
+    pushad
+    call http_status_code
+    cmp eax, 301
+    je .ok_code
+    cmp eax, 302
+    je .ok_code
+    cmp eax, 303
+    je .ok_code
+    cmp eax, 307
+    je .ok_code
+    jmp .no
+.ok_code:
+    mov esi, tcp_rx_buf
+.scan:
+    cmp byte [esi], 0
+    je .no
+    mov al, [esi]
+    cmp al, 'L'
+    je .try
+    cmp al, 'l'
+    je .try
+.next:
+.find_nl:
+    cmp byte [esi], 0
+    je .no
+    cmp byte [esi], 10
+    je .nl
+    inc esi
+    jmp .find_nl
+.nl:
+    inc esi
+    jmp .scan
+.try:
+    mov edi, http_msg_loc
+.tcmp:
+    mov al, [edi]
+    test al, al
+    jz .tfound
+    mov dl, [esi]
+    or dl, 0x20
+    cmp dl, al
+    jne .next
+    inc esi
+    inc edi
+    jmp .tcmp
+.tfound:
+.tskip:
+    cmp byte [esi], ' '
+    jne .tcopystart
+    inc esi
+    jmp .tskip
+.tcopystart:
+    mov edi, http_target
+.tcopy:
+    mov al, [esi]
+    test al, al
+    jz .tcopy_done
+    cmp al, 13
+    je .tcopy_done
+    cmp al, 10
+    je .tcopy_done
+    mov [edi], al
+    inc edi
+    inc esi
+    jmp .tcopy
+.tcopy_done:
+    mov byte [edi], 0
+    cmp byte [http_target], 0
+    je .no
+    mov dword [hloc_ret], 1
+    popad
+    mov eax, 1
+    ret
+.no:
+    mov dword [hloc_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_visit:用 http_host/http_port/http_path 访问一页并渲染(含 3xx 重定向)
+; ---------------------------------------------------------------------------
+http_visit:
+    pushad
+    mov dword [http_redirects], 0
+.vloop:
     ; ---- 解析主机(数字 IP 或 DNS)----
-    ; 判断是否全为数字和 '.'
     mov esi, http_host
     mov ecx, 0
 .ip_scan:
@@ -3379,6 +3753,15 @@ cmd_browse:
     mov al, 10
     call term_putc
 .resolved:
+    ; ---- 记住"当前页"作为相对链接/重定向的基准 ----
+    mov esi, http_host
+    mov edi, http_last_host
+    call http_strcpy
+    mov eax, [http_port]
+    mov [http_last_port], ax
+    mov esi, http_path
+    mov edi, http_last_path
+    call http_strcpy
     ; ---- 连接 ----
     mov esi, http_msg_get2
     call term_print
@@ -3423,12 +3806,43 @@ cmd_browse:
     call term_print_dec
     mov esi, http_msg_bytes
     call term_print
+    ; ---- 3xx 重定向? ----
+    call http_location
+    test eax, eax
+    jz .render
+    cmp dword [http_redirects], 3
+    jae .too_many
+    mov esi, http_msg_redirect
+    call term_print
+    mov esi, http_target
+    call term_print
+    mov al, 10
+    call term_putc
+    ; Location 可能是绝对 URL / 根相对 / 相对路径 → 先用 http_resolve 补全
+    mov esi, http_target
+    mov edi, http_resolved
+    call http_resolve
+    test eax, eax
+    jz .render
+    mov esi, http_resolved
+    call http_set_url
+    test eax, eax
+    jz .render
+    inc dword [http_redirects]
+    call tcp_close
+    jmp .vloop
+.too_many:
+    mov esi, http_msg_redir_lim
+    call term_print
+    call tcp_close
+    popad
+    ret
+.render:
     mov esi, tcp_rx_buf
     mov ecx, [tcp_rx_len]
     call http_find_body
     test eax, eax
     jz .no_body
-    ; 渲染正文
     mov esi, tcp_rx_buf
     add esi, eax
     mov ecx, [tcp_rx_len]
@@ -3458,6 +3872,137 @@ cmd_browse:
     ret
 .usage:
     mov esi, http_msg_usage
+    call term_print
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_browse:browse <url> —— 解析 URL 并访问渲染
+; ---------------------------------------------------------------------------
+cmd_browse:
+    pushad
+    cmp dword [net_present], 0
+    je .absent
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .usage
+    call http_parse
+    test eax, eax
+    jz .usage
+    call http_visit
+    popad
+    ret
+.absent:
+    mov esi, net_msg_absent
+    call term_print
+    popad
+    ret
+.usage:
+    mov esi, http_msg_usage
+    call term_print
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_links:列出上一页收集到的链接
+; ---------------------------------------------------------------------------
+cmd_links:
+    pushad
+    mov eax, [http_link_count]
+    test eax, eax
+    jz .none
+    mov esi, links_msg_hdr
+    call term_print
+    mov eax, [http_link_count]
+    call term_print_dec
+    mov al, 10
+    call term_putc
+    xor ebx, ebx
+.loop:
+    cmp ebx, [http_link_count]
+    jae .done
+    mov eax, ebx
+    inc eax
+    call term_print_dec
+    mov esi, links_msg_colon
+    call term_print
+    mov eax, ebx
+    imul eax, HTTP_LINK_SIZE
+    mov esi, http_link_tab
+    add esi, eax
+    call term_print
+    mov al, 10
+    call term_putc
+    inc ebx
+    jmp .loop
+.done:
+    popad
+    ret
+.none:
+    mov esi, links_msg_none
+    call term_print
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_follow:follow <n> —— 打开上一页第 n 个链接(相对链接自动补全)
+; ---------------------------------------------------------------------------
+cmd_follow:
+    pushad
+    cmp dword [net_present], 0
+    je .absent
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .usage
+    xor ebx, ebx
+    xor ecx, ecx
+.fp:
+    mov al, [esi]
+    test al, al
+    jz .fp_done
+    cmp al, '0'
+    jb .usage
+    cmp al, '9'
+    ja .usage
+    imul ebx, ebx, 10
+    movzx eax, al
+    sub eax, '0'
+    add ebx, eax
+    inc ecx
+    inc esi
+    jmp .fp
+.fp_done:
+    test ecx, ecx
+    jz .usage
+    test ebx, ebx
+    jz .usage
+    cmp ebx, [http_link_count]
+    ja .usage
+    dec ebx
+    mov eax, ebx
+    imul eax, HTTP_LINK_SIZE
+    mov esi, http_link_tab
+    add esi, eax
+    cmp byte [esi], 0
+    je .bad
+    mov edi, http_target
+    call http_resolve
+    test eax, eax
+    jz .bad
+    mov esi, http_target
+    call http_set_url
+    test eax, eax
+    jz .bad
+    call http_visit
+    popad
+    ret
+.bad:
+    mov esi, follow_msg_bad
+    call term_print
+    popad
+    ret
+.usage:
+    mov esi, follow_msg_usage
     call term_print
     popad
     ret
@@ -3733,7 +4278,7 @@ hr_space        dd 0
 hr_tag_len      dd 0
 hr_tag_end      dd 0
 hr_ch           dd 0
-hr_tag_buf      times 34 db 0
+hr_tag_buf      times 96 db 0
 http_ret        dd 0
 http_host       times 64 db 0
 http_path       times 128 db 0
@@ -3772,3 +4317,32 @@ http_msg_resolve  db 'browse: resolving ', 0
 http_msg_resolved db 'browse: resolved -> ', 0
 http_msg_img      db '[image]', 0
 http_msg_usage    db 'usage: browse <host|ip>[:port][/path]', 10, 0
+http_t_a         db 'a', 0
+http_msg_loc     db 'location:', 0
+http_abs_prefix  db 'http://', 0
+http_msg_redirect db 'browse: redirect -> ', 0
+http_msg_redir_lim db 'browse: too many redirects', 10, 0
+follow_msg_bad   db 'follow: invalid link number (see links)', 10, 0
+follow_msg_usage db 'usage: follow <n>   (n from links)', 10, 0
+links_msg_hdr    db 'links: ', 0
+links_msg_colon  db ': ', 0
+links_msg_none   db 'links: no links on the last page (browse a page first)', 10, 0
+http_link_tab    times HTTP_MAX_LINKS * HTTP_LINK_SIZE db 0
+http_link_count  dd 0
+http_link_tmp    times 128 db 0
+http_target      times 256 db 0
+http_resolved    times 256 db 0
+http_saved_arg   dd 0
+http_redirects   dd 0
+http_last_host   times 64 db 0
+http_last_port   dw 80
+http_last_path   times 128 db 0
+hla_ret          dd 0
+hloc_ret         dd 0
+hsc_ret          dd 0
+hrs_href         dd 0
+hrs_dst          dd 0
+hrs_ret          dd 0
+hsu_ret          dd 0
+hs_src           dd 0
+hs_dst           dd 0

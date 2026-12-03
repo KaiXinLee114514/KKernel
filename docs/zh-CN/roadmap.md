@@ -18,8 +18,9 @@ DNS 查 A 记录;TCP 三次握手、按段收发、FIN 关闭(见 [docs/net.md](
 shell 里 `net` 看网卡、`arp` 问网关、`ping 10.0.2.2` 三发三收、`ip` 看地址/掩码/
 网关/DNS、`dhcp` 跑租约、`dns example.com` 查解析、`tcp 10.0.2.100 8080` 抓一个
 HTTP 响应;再往上 `browse 10.0.2.100 8080` 就是一个文本浏览器内核——HTTP/1.0
-请求 + HTML→文本渲染(剥标签、跳 script/style、解实体、78 列折行),lynx/links
-风格的目标。后续增强:TCP 重传/窗口、DNS 缓存、HTTP 重定向/链接跳转、表单。
+请求 + HTML→文本渲染(剥标签、跳 script/style、解实体、78 列折行),还能收集页内
+链接(`links`)用 `follow <n>` 顺着点,并自动跟随 HTTP 302 重定向,lynx/links
+风格的目标。后续增强:TCP 重传/窗口、DNS 缓存、浏览器历史回退、表单。
 
 再往前是 **ring 3 用户态 + rc.conf 服务/事件库** —— 程序跑在 CPL=3,内核的页它碰不到,碰了就死、内核不慌
 (见 [架构文档](architecture.md)「程序跑在 ring 3」)。再往前是**多 shell**:4 条 shell 各是一条内核线程,

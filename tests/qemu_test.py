@@ -1355,6 +1355,34 @@ def main() -> int:
             results.append(("browse:完成后关闭连接",
                             has("browse: done (connection closed)"),
                             "browse: done (connection closed)"))
+
+            # ---- M7:链接收集 + links/follow + HTTP 302 重定向 ----
+            results.append(("browse:收集页内链接并渲染 [n] 标记",
+                            has("[1] Page Two") and has("[2] Page Three") and
+                            has("[3] Absolute Page Four"),
+                            "[1] Page Two and [2] Page Three and [3] Absolute Page Four"))
+            net_run("links", 1.5)
+            results.append(("links:列出上一页的链接(根相对/相对/绝对)",
+                            has("links: 3") and has("1: /page2") and has("2: page3") and
+                            has("3: http://10.0.2.100:8080/page4"),
+                            "links: 3 / 1: /page2 / 2: page3 / 3: http://..."))
+            net_run("follow 1", 6.0)
+            results.append(("follow:打开根相对链接 /page2",
+                            has("This is page two."), "This is page two."))
+            net_run("browse 10.0.2.100 8080", 8.0)
+            net_run("follow 2", 6.0)
+            results.append(("follow:打开相对链接 page3(自动补目录)",
+                            has("Page Three") and has("Relative link works."),
+                            "Page Three / Relative link works."))
+            net_run("browse 10.0.2.100 8080", 8.0)
+            net_run("follow 3", 6.0)
+            results.append(("follow:打开绝对链接 http://...",
+                            has("Page Four") and has("Absolute link works."),
+                            "Page Four / Absolute link works."))
+            net_run("browse 10.0.2.100 8080/redir", 16.0)
+            results.append(("browse:跟随 302 重定向(Location: /page2)",
+                            has("browse: redirect -> /page2") and has("This is page two."),
+                            "browse: redirect -> /page2 / This is page two."))
             return report(results)
 
         if k64_mode:

@@ -4964,6 +4964,8 @@ n_ping   db 'ping', 0
 n_tcp    db 'tcp', 0
 n_ip     db 'ip', 0
 n_browse db 'browse', 0
+n_links  db 'links', 0
+n_follow db 'follow', 0
 n_dhcp   db 'dhcp', 0
 n_dns    db 'dns', 0
 n_shell  db 'shell', 0
@@ -5131,6 +5133,8 @@ cmd_table:
     dd n_tcp,    cmd_tcp
     dd n_ip,     cmd_ip
     dd n_browse, cmd_browse
+    dd n_links,  cmd_links
+    dd n_follow, cmd_follow
     dd n_dhcp,   cmd_dhcp
     dd n_dns,    cmd_dns
     dd n_shell,  cmd_shell
@@ -5311,6 +5315,8 @@ msg_help db \
     'ip            show IPv4 config (ip/mask/gw/dns) and the ARP cache table', 10, \
     'tcp <ip>[:p]  open a TCP connection, send an HTTP/1.0 GET and print the response header', 10, \
     'browse <url>  fetch an HTTP page and render its HTML as plain text (browser core)', 10, \
+    'links         list the links collected from the last rendered page', 10, \
+    'follow <n>    open link #n from the last rendered page (absolute/relative href)', 10, \
     'dhcp          run the DHCP client (DISCOVER/OFFER/REQUEST/ACK) and show the lease', 10, \
     'dns <name>    resolve a host name to an IPv4 address via DNS (10.0.2.3:53)', 10, \
     'tty           console TTY: state / on / off (ANSI) / ascii / utf8 / esc (ESC demo)', 10, \

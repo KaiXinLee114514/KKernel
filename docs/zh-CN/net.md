@@ -21,7 +21,8 @@ shell 命令:`net`(网卡状态)、`arp`(问网关要 MAC)、`ping [a.b.c.d]`、
 `ip`(配置与 ARP 表)、`dhcp`(跑一遍 DHCP 客户端)、`dns <name>`(查 A 记录)、
 `tcp <ip>[:port]`(发 HTTP/1.0 GET 并打印响应)、
 `browse <host|ip>[:port][/path]`(抓网页并渲染成纯文本,例如
-`browse 10.0.2.100 8080` 或 `browse example.com/`)。
+`browse 10.0.2.100 8080` 或 `browse example.com/`)、
+`links`(列出上一页收集到的链接)、`follow <n>`(打开上一页第 n 个链接)。
 
 ## 机制 #1:PCI 找卡 + 映射 MMIO
 
@@ -262,6 +263,47 @@ browse: done (connection closed)
 它回一个带 `<h1>`/`<p>&amp;`/`<script>`/`<ul>`/`<pre>`/`<hr>`/`<img>` 的页面,
 断言渲染结果里没有 `<script>` 内容、但有正确的文本和 `[image]`。
 
+## 机制 #10:链接收集 + `links` / `follow` + HTTP 302 重定向
+
+光能"看一页"不算浏览器,能顺着链接走才像。这一轮给渲染器加了三样东西:
+
+1. **链接收集**:渲染遇到 `<a href="...">` 时,把 href 存进链接表(16 项 x 96
+   字节),并在正文里给这个链接打上 `[n]` 标记 —— 和 lynx 的编号链接是一个思路;
+   `links` 命令列出上一页收集到的全部链接。
+2. **`follow <n>` 打开第 n 个链接**,并且会补全相对路径:
+   - 绝对 URL(`http://...`)直接使用;
+   - 根相对(`/page2`)拼成 `http://<当前 host>:<port>/page2`;
+   - 普通相对(`page3`)按**当前页面路径的目录**拼(当前页 `/` 就拼成 `/page3`)。
+3. **HTTP 302/301/303/307 重定向**:收到 3xx 且响应头里有 `Location:` 时,把目标
+   地址同样用上面的规则补全,然后关闭当前连接、重新发起请求,最多跟 3 跳。
+
+```
+(* w *) > browse 10.0.2.100 8080
+...
+Links
+[1] Page Two and [2] Page Three and [3] Absolute Page Four
+browse: done (connection closed)
+(* w *) > links
+links: 3
+1: /page2
+2: page3
+3: http://10.0.2.100:8080/page4
+(* w *) > follow 2
+browse: GET /page3 from 10.0.2.100:8080
+Page Three
+Relative link works.
+browse: done (connection closed)
+(* w *) > browse 10.0.2.100 8080/redir
+browse: redirect -> /page2
+browse: GET /page2 from 10.0.2.100:8080
+Page Two
+This is page two.
+browse: done (connection closed)
+```
+
+顺带给 `http_tag_buf` 扩到 96 字节:长 URL 的 `<a href="http://host:port/path">`
+如果只存 30 字节,链接会被截断(踩过:`follow 3` 只发出 `GET /`)。
+
 ## 踩过的坑
 
 - **ARP 的 tha 字段是 6 字节,不是 4**:一开始用 `stosd` 只写了 4 字节,
@@ -311,7 +353,10 @@ make test-net
 `tcp: closed`),最后 `browse 10.0.2.100 8080`(GET 行 / 建连 / 收到响应 /
 渲染出 `Welcome to KKernel` / 实体解码 `Hello & welcome` / 行内 `<tag>` 保留 /
 列表与 `[image]` / `<script>` 内容不出现 / `browse: done (connection closed)`),
-共 25 项。
+再验证 M7:渲染出 `[1] Page Two` / `[2] Page Three` / `[3] Absolute Page Four`,
+`links` 列出三种链接,`follow 1/2/3` 分别打开根相对 / 相对 / 绝对链接,
+`browse 10.0.2.100 8080/redir` 跟随 302 到 `/page2` 并渲染出正文,
+共 32 项。
 
 ## 已知限制
 
@@ -327,9 +372,9 @@ make test-net
   不支持乱序重组、端口固定 `0x4B00`,也不支持 listen 当服务器;
 - TCP 收数据只按顺序接:序号对不上就只回 ACK、等发送方重发(重发我们还没实现,
   真实网络丢包时会卡住)——这也是下一步要补的。
-- `browse` 只是"文本浏览器内核":只支持 HTTP/1.0 + 单独一个页面,不支持重定向、
-  代理/认证、Cookie、表单、链接跳转/历史、CSS 布局、图片解码,也不支持 HTTPS
-  (TLS 是另一个大坑);它的定位是证明"TCP/IP 栈能撑起真实应用"。
+- `browse` 只是"文本浏览器内核":支持 HTTP/1.0 + 单页渲染 + 链接收集/`follow` +
+  302 重定向,但没有历史回退、代理/认证、Cookie、表单、CSS 布局、图片解码,
+  也不支持 HTTPS(TLS 是另一个大坑);它的定位是证明"TCP/IP 栈能撑起真实应用"。
 
 ## 下一步
 
@@ -342,6 +387,6 @@ make test-net
 5. ~~DNS:查 `example.com`~~(M4 已完成);
 6. ~~TCP 客户端:握手/收发/关闭 + `tcp` 命令~~(M5 已完成,重传/窗口留给后续);
 7. ~~文本浏览器:HTTP 请求 + HTML→文本渲染 + `browse` 命令~~(M6 已完成,见上文机制 #9);
-8. 之后的增强方向:TCP 重传/超时/滑动窗口、DNS 缓存、HTTP 重定向与
-   多级链接跳转、表单 GET/POST,再评估把更完整的浏览器(lynx/links 的一部分)
-   移植/实现进来。
+8. ~~链接收集 + `links`/`follow` + HTTP 302 重定向~~(M7 已完成,见上文机制 #10);
+9. 之后的增强方向:TCP 重传/超时/滑动窗口、DNS 缓存、浏览器历史回退、
+   表单 GET/POST,再评估把更完整的浏览器(lynx/links 的一部分)移植/实现进来。

@@ -24,7 +24,8 @@ Shell commands: `net` (NIC status), `arp` (ask the gateway for its MAC),
 `ping [a.b.c.d]`, `ip` (config + ARP cache), `dhcp` (run the DHCP client once),
 `dns <name>` (A-record lookup), `tcp <ip>[:port]` (HTTP/1.0 GET + print response),
 `browse <host|ip>[:port][/path]` (fetch a page and render it as plain text, e.g.
-`browse 10.0.2.100 8080` or `browse example.com/`).
+`browse 10.0.2.100 8080` or `browse example.com/`), `links` (list the links
+collected from the last page) and `follow <n>` (open link #n from the last page).
 
 ## Mechanism #1: find the card via PCI, map its MMIO
 
@@ -289,6 +290,28 @@ The test also goes through QEMU `guestfwd`: `10.0.2.100:8080` is forwarded to
 `<ul>`/`<pre>`/`<hr>`/`<img>`; the assertions check that the rendered text is
 correct, shows `[image]`, and contains no `<script>` content.
 
+## Mechanism #10: link collection + `links` / `follow` + HTTP 302 redirects
+
+Being able to *look at one page* is not quite a browser; following links is. This
+round adds three things to the renderer:
+
+1. **Link collection**: when a `<a href="...">` tag is rendered, its href is stored
+   in a 16-entry table (96 bytes each) and an `[n]` marker is printed in front of the
+   link text -- the same idea as lynx's numbered links; the `links` command prints
+   every link collected from the last page.
+2. **`follow <n>` opens link #n**, resolving relative references:
+   - absolute URL (`http://...`) is used as-is;
+   - root-relative (`/page2`) becomes `http://<current host>:<port>/page2`;
+   - plain relative (`page3`) is joined with the **directory of the current page**
+     (from `/` it becomes `/page3`).
+3. **HTTP 301/302/303/307 redirects**: when a 3xx response carries `Location:`, the
+   target is resolved by the same rules, the connection is closed and the request is
+   retried, up to 3 hops.
+
+The tag buffer (`http_tag_buf`) was also grown to 96 bytes: a long
+`<a href="http://host:port/path">` truncated at 30 bytes breaks the URL (hit in
+practice: `follow 3` sent only `GET /`).
+
 ## Pitfalls hit along the way
 
 - **The ARP `tha` field is 6 bytes, not 4**: at first `stosd` wrote only 4 bytes, so
@@ -340,8 +363,11 @@ the MAC and `link=up`; then it runs `net` (ring addresses / counters), `arp`
 required when the host can resolve; offline environments may get `no reply`),
 `tcp 10.0.2.100 8080` (handshake / 18-byte GET / status line / FIN close) and finally
 `browse 10.0.2.100 8080` (GET line / connect / `Welcome to KKernel` / entity decode /
-inline `<tag>` text / list and `[image]` / no `<script>` content / connection closed)
-— 25 assertions in total.
+inline `<tag>` text / list and `[image]` / no `<script>` content / connection closed),
+then M7: the page renders `[1] Page Two` / `[2] Page Three` / `[3] Absolute Page Four`,
+`links` lists all three (root-relative / relative / absolute), `follow 1/2/3` opens
+each of them, and `browse 10.0.2.100 8080/redir` follows the 302 to `/page2`
+— 32 assertions in total.
 
 ## Known limitations
 
@@ -362,10 +388,11 @@ inline `<tag>` text / list and `[image]` / no `<script>` content / connection cl
   server/listen mode;
 - TCP receives in order only: a sequence mismatch just ACKs and waits for a
   retransmission we cannot yet trigger (a real-world loss would stall).
-- `browse` is only a **text-browser core**: HTTP/1.0 + a single page, no redirects,
-  no proxy/auth, no cookies, no forms, no link navigation/history, no CSS layout, no
-  image decoding and no HTTPS (TLS is a separate large project); its job is to prove
-  the TCP/IP stack can carry a real application.
+- `browse` is only a **text-browser core**: HTTP/1.0 + single-page rendering + link
+  collection/`follow` + 302 redirects, but no history/back navigation, no proxy/auth,
+  no cookies, no forms, no CSS layout, no image decoding and no HTTPS (TLS is a
+  separate large project); its job is to prove the TCP/IP stack can carry a real
+  application.
 
 ## Next
 
@@ -381,6 +408,8 @@ bone remains:
    retransmission/windows later);
 7. ~~text browser: HTTP fetch + HTML-to-text rendering + `browse` command~~
    (M6 done, see Mechanism #9 above);
-8. further improvements: TCP retransmission/timeout/sliding window, DNS cache,
-   HTTP redirects and multi-level link navigation, GET/POST forms, then evaluate
-   porting/implementing more of a real browser (part of lynx/links).
+8. ~~link collection + `links`/`follow` + HTTP 302 redirects~~ (M7 done, see
+   Mechanism #10 above);
+9. further improvements: TCP retransmission/timeout/sliding window, DNS cache,
+   browser history/back navigation, GET/POST forms, then evaluate porting/implementing
+   more of a real browser (part of lynx/links).
