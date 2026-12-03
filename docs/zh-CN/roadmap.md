@@ -11,12 +11,13 @@
 (见 [docs/pci.md](../pci.md))。**这是给 USB 铺的路** —— 想读 USB 键盘,得先知道
 USB 控制器在哪、它的寄存器窗口(那个 I/O BAR)开在哪儿。
 
-**再往下:网络** —— e1000 网卡驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS 落地:PCI 找卡、
-把 BAR0 映射到 `0xD0000000`、RX/TX 描述符环轮询收发;ARP 缓存 4 项、IPv4 收发包
-与校验和、ICMP `ping`;UDP 数据报和 DHCP 客户端(从 10.0.2.2 租地址)、DNS 查
-A 记录(见 [docs/net.md](../net.md))。shell 里 `net` 看网卡、`arp` 问网关、
-`ping 10.0.2.2` 三发三收、`ip` 看地址/掩码/网关/DNS、`dhcp` 跑租约、`dns example.com`
-查解析。下一步是 TCP,之后是文本浏览器(lynx/links)。
+**再往下:网络** —— e1000 网卡驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP 客户端落地:
+PCI 找卡、把 BAR0 映射到 `0xD0000000`、RX/TX 描述符环轮询收发;ARP 缓存 4 项、
+IPv4 收发包与校验和、ICMP `ping`;UDP 数据报和 DHCP 客户端(从 10.0.2.2 租地址)、
+DNS 查 A 记录;TCP 三次握手、按段收发、FIN 关闭(见 [docs/net.md](../net.md))。
+shell 里 `net` 看网卡、`arp` 问网关、`ping 10.0.2.2` 三发三收、`ip` 看地址/掩码/
+网关/DNS、`dhcp` 跑租约、`dns example.com` 查解析、`tcp 10.0.2.100 8080` 抓一个
+HTTP 响应。下一步是文本浏览器(HTTP 请求 + HTML→文本渲染,lynx/links 风格)。
 
 再往前是 **ring 3 用户态 + rc.conf 服务/事件库** —— 程序跑在 CPL=3,内核的页它碰不到,碰了就死、内核不慌
 (见 [架构文档](architecture.md)「程序跑在 ring 3」)。再往前是**多 shell**:4 条 shell 各是一条内核线程,

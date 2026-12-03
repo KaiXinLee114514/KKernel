@@ -1083,12 +1083,17 @@ net_ip_handle:
     je .icmp
     cmp eax, NET_IP_UDP
     je .udp
+    cmp eax, NET_IP_TCP
+    je .tcp
     jmp .out
 .icmp:
     call net_icmp_handle
     jmp .out
 .udp:
     call net_udp_handle
+    jmp .out
+.tcp:
+    call net_tcp_handle
 .out:
     popad
     ret
@@ -2083,6 +2088,600 @@ cmd_dns:
 ;    handle 入口保存 esi,避免改动寄存器
 ; ---------------------------------------------------------------------------
 ; ---------------------------------------------------------------------------
+
+; ===========================================================================
+;  M5:TCP 客户端 —— 三次握手 / 发送 / 接收 / 关闭
+;    只做"主动发起连接"的客户端:够浏览器抓网页用。
+;    QEMU 用户网络里 10.0.2.2 是宿主机;测试用 guestfwd 把
+;    10.0.2.100:<port> 转发到宿主机上的小脚本,不依赖外网。
+; ===========================================================================
+TCP_WIN        equ 4096
+TCP_RX_CAP     equ 16384
+TCP_SRC_PORT   equ 0x4B00
+TCP_FLAG_FIN   equ 0x01
+TCP_FLAG_SYN   equ 0x02
+TCP_FLAG_RST   equ 0x04
+TCP_FLAG_PSH   equ 0x08
+TCP_FLAG_ACK   equ 0x10
+
+; ---------------------------------------------------------------------------
+;  net_sum16:esi=数据,ecx=字节数 -> eax=折叠后的 16 位和(不取反)
+; ---------------------------------------------------------------------------
+net_sum16:
+    pushad
+    xor ebx, ebx
+.loop:
+    cmp ecx, 2
+    jb .tail
+    movzx eax, word [esi]
+    add ebx, eax
+    add esi, 2
+    sub ecx, 2
+    jmp .loop
+.tail:
+    test ecx, ecx
+    jz .fold
+    movzx eax, byte [esi]
+    shl eax, 8
+    add ebx, eax
+.fold:
+    mov eax, ebx
+.fold2:
+    mov ecx, eax
+    shr ecx, 16
+    jz .done
+    and eax, 0xFFFF
+    add eax, ecx
+    jmp .fold2
+.done:
+    and eax, 0xFFFF
+    mov [ns16_ret], eax
+    popad
+    mov eax, [ns16_ret]
+    ret
+
+; ---------------------------------------------------------------------------
+;  net_tcp_checksum:esi=TCP 段(头+载荷),ecx=段长 -> eax=校验和
+;    伪首部:源 IP(4) + 目的 IP(4) + 0 + 协议号(6) + TCP 长度(2,大端)
+; ---------------------------------------------------------------------------
+net_tcp_checksum:
+    pushad
+    mov [tcp_ck_len], ecx
+    mov [tcp_ck_ptr], esi
+    mov edi, tcp_pseudo
+    mov eax, [net_our_ip]
+    mov [edi], eax
+    mov eax, [tcp_dst_ip]
+    mov [edi + 4], eax
+    mov byte [edi + 8], 0
+    mov byte [edi + 9], NET_IP_TCP
+    mov eax, [tcp_ck_len]
+    mov byte [edi + 10], ah
+    mov byte [edi + 11], al
+    mov esi, edi
+    mov ecx, 12
+    call net_sum16
+    mov [tcp_ck_sum], eax
+    mov esi, [tcp_ck_ptr]
+    mov ecx, [tcp_ck_len]
+    call net_sum16
+    add eax, [tcp_ck_sum]
+.fold:
+    mov ecx, eax
+    shr ecx, 16
+    jz .done
+    and eax, 0xFFFF
+    add eax, ecx
+    jmp .fold
+.done:
+    not eax
+    and eax, 0xFFFF
+    mov [tcp_ck_sum], eax
+    popad
+    mov eax, [tcp_ck_sum]
+    ret
+
+; ---------------------------------------------------------------------------
+;  tcp_build:构造 TCP 段(al=标志,esi=载荷,ecx=载荷长度)
+;    用全局 tcp_snd_nxt / tcp_rcv_nxt / tcp_dst_ip / tcp_dst_port;
+;    结果在 tcp_seg_buf,长度 tcp_seg_len,校验和已填
+; ---------------------------------------------------------------------------
+tcp_build:
+    pushad
+    mov [tcp_flags_tmp], al
+    mov [tcp_tx_payload], esi
+    mov [tcp_tx_len], ecx
+    mov edi, tcp_seg_buf
+    movzx eax, word [tcp_src_port]
+    mov byte [edi], ah
+    mov byte [edi + 1], al
+    movzx eax, word [tcp_dst_port]
+    mov byte [edi + 2], ah
+    mov byte [edi + 3], al
+    mov eax, [tcp_snd_nxt]
+    mov edx, eax
+    shr eax, 16
+    mov byte [edi + 4], ah
+    mov byte [edi + 5], al
+    mov eax, edx
+    mov byte [edi + 6], ah
+    mov byte [edi + 7], al
+    mov eax, [tcp_rcv_nxt]
+    mov edx, eax
+    shr eax, 16
+    mov byte [edi + 8], ah
+    mov byte [edi + 9], al
+    mov eax, edx
+    mov byte [edi + 10], ah
+    mov byte [edi + 11], al
+    mov byte [edi + 12], 0x50            ; 数据偏移 = 5 * 4 = 20 字节
+    mov al, [tcp_flags_tmp]
+    mov byte [edi + 13], al
+    mov byte [edi + 14], TCP_WIN >> 8
+    mov byte [edi + 15], TCP_WIN & 0xFF
+    mov word [edi + 16], 0               ; 校验和
+    mov word [edi + 18], 0               ; 紧急指针
+    add edi, 20
+    mov esi, [tcp_tx_payload]
+    mov ecx, [tcp_tx_len]
+    rep movsb
+    mov eax, [tcp_tx_len]
+    add eax, 20
+    mov [tcp_seg_len], eax
+    mov esi, tcp_seg_buf
+    mov ecx, eax
+    call net_tcp_checksum
+    mov esi, tcp_seg_buf
+    mov word [esi + 16], ax
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  tcp_transmit:把 tcp_seg_buf 发出去 -> eax=0 成功/1 失败
+; ---------------------------------------------------------------------------
+tcp_transmit:
+    pushad
+    mov esi, tcp_seg_buf
+    mov ecx, [tcp_seg_len]
+    mov edx, NET_IP_TCP
+    mov ebx, [tcp_dst_ip]
+    call net_ip_send
+    mov [tcp_ret], eax
+    popad
+    mov eax, [tcp_ret]
+    ret
+
+; ---------------------------------------------------------------------------
+;  tcp_wait_ack:eax=希望被确认到的序号 -> eax=1 已确认 / 0 超时
+; ---------------------------------------------------------------------------
+tcp_wait_ack:
+    pushad
+    mov [twa_want], eax
+    mov dword [twa_tries], 600000
+.loop:
+    mov eax, [tcp_snd_una]
+    cmp eax, [twa_want]
+    jae .ok
+    call net_poll_frame
+    dec dword [twa_tries]
+    jnz .loop
+    mov dword [twa_ret], 0
+    popad
+    xor eax, eax
+    ret
+.ok:
+    mov dword [twa_ret], 1
+    popad
+    mov eax, 1
+    ret
+
+; ---------------------------------------------------------------------------
+;  tcp_connect:eax=目的 IP,edx=目的端口 -> eax=1 成功 / 0 失败
+; ---------------------------------------------------------------------------
+tcp_connect:
+    pushad
+    mov [tcp_dst_ip], eax
+    mov ax, dx
+    mov [tcp_dst_port], ax
+    mov word [tcp_src_port], TCP_SRC_PORT
+    mov dword [tcp_state], 1
+    mov dword [tcp_rx_len], 0
+    mov dword [tcp_rx_fin], 0
+    mov dword [tcp_rst], 0
+    mov dword [tcp_rcv_nxt], 0
+    call pit_get_ticks
+    xor eax, 0x5A5A0000
+    mov [tcp_snd_iss], eax
+    mov [tcp_snd_una], eax
+    mov [tcp_snd_nxt], eax               ; SYN 的 seq = ISS
+    mov al, TCP_FLAG_SYN
+    xor esi, esi
+    xor ecx, ecx
+    call tcp_build
+    call tcp_transmit
+    mov eax, [tcp_snd_iss]
+    inc eax
+    mov [tcp_snd_nxt], eax
+    mov dword [tcp_tries], 500000
+.wait:
+    cmp dword [tcp_state], 2
+    je .ok
+    cmp dword [tcp_rst], 0
+    jne .fail
+    call net_poll_frame
+    dec dword [tcp_tries]
+    jnz .wait
+    jmp .fail
+.ok:
+    mov dword [tcp_ret], 1
+    popad
+    mov eax, 1
+    ret
+.fail:
+    mov dword [tcp_state], 0
+    mov dword [tcp_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  tcp_send:esi=数据,ecx=长度 -> eax=1 成功 / 0 失败(按 MSS 1460 分段发)
+; ---------------------------------------------------------------------------
+tcp_send:
+    pushad
+    mov [ts_data], esi
+    mov [ts_len], ecx
+    test ecx, ecx
+    jz .ok
+.loop:
+    mov ecx, [ts_len]
+    cmp ecx, 1460
+    jbe .chunk
+    mov ecx, 1460
+.chunk:
+    mov esi, [ts_data]
+    mov al, TCP_FLAG_PSH | TCP_FLAG_ACK
+    call tcp_build
+    call tcp_transmit
+    test eax, eax
+    jnz .fail
+    mov eax, [tcp_tx_len]
+    add [tcp_snd_nxt], eax
+    add [ts_data], eax
+    sub [ts_len], eax
+    mov eax, [tcp_snd_nxt]
+    call tcp_wait_ack
+    test eax, eax
+    jz .fail
+    cmp dword [ts_len], 0
+    jne .loop
+.ok:
+    mov dword [ts_ret], 1
+    popad
+    mov eax, 1
+    ret
+.fail:
+    mov dword [ts_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  tcp_close:发 FIN 并等确认 -> eax=1
+; ---------------------------------------------------------------------------
+tcp_close:
+    pushad
+    cmp dword [tcp_state], 2
+    jne .done
+    mov al, TCP_FLAG_FIN | TCP_FLAG_ACK
+    xor esi, esi
+    xor ecx, ecx
+    call tcp_build
+    call tcp_transmit
+    inc dword [tcp_snd_nxt]
+    mov eax, [tcp_snd_nxt]
+    call tcp_wait_ack
+    mov dword [tcp_state], 0
+.done:
+    mov dword [tcp_ret], 1
+    popad
+    mov eax, 1
+    ret
+
+; ---------------------------------------------------------------------------
+;  net_tcp_handle:esi=IPv4 帧 -> 处理一个 TCP 段(只处理发给本机端口的)
+; ---------------------------------------------------------------------------
+net_tcp_handle:
+    pushad
+    mov [tcp_ip_ptr], esi
+    movzx eax, byte [esi + 14]
+    and eax, 0x0F
+    shl eax, 2
+    mov [tcp_ip_hlen], eax
+    add eax, 14
+    mov edi, esi
+    add edi, eax                       ; TCP 头起点
+    mov [tcp_hdr_ptr], edi
+    ; 目的端口必须是我们自己的端口
+    movzx eax, word [edi + 2]
+    xchg al, ah
+    cmp ax, [tcp_src_port]
+    jne .out
+    ; 头长(数据偏移)
+    movzx edx, byte [edi + 12]
+    shr edx, 4
+    shl edx, 2
+    mov [tcp_hdr_len], edx
+    ; 标志
+    movzx eax, byte [edi + 13]
+    mov [tcp_flags_tmp], eax
+    ; 载荷长度 = IP 总长 - IP 头 - TCP 头
+    movzx eax, word [esi + 16]
+    xchg al, ah
+    sub eax, [tcp_ip_hlen]
+    sub eax, [tcp_hdr_len]
+    jns .len_ok
+    xor eax, eax
+.len_ok:
+    mov [tcp_payload_len], eax
+    ; RST?
+    test dword [tcp_flags_tmp], TCP_FLAG_RST
+    jz .no_rst
+    mov dword [tcp_rst], 1
+    mov dword [tcp_state], 0
+    jmp .out
+.no_rst:
+    ; SYN-ACK?
+    test dword [tcp_flags_tmp], TCP_FLAG_SYN
+    jz .no_syn
+    mov eax, [edi + 4]
+    bswap eax
+    inc eax
+    mov [tcp_rcv_nxt], eax
+    mov eax, [edi + 8]
+    bswap eax
+    mov [tcp_snd_una], eax
+    cmp dword [tcp_state], 1
+    jne .out
+    mov dword [tcp_state], 2
+    mov al, TCP_FLAG_ACK
+    xor esi, esi
+    xor ecx, ecx
+    call tcp_build
+    call tcp_transmit
+    jmp .out
+.no_syn:
+    ; 普通 ACK:更新 snd_una
+    test dword [tcp_flags_tmp], TCP_FLAG_ACK
+    jz .no_ack
+    mov eax, [edi + 8]
+    bswap eax
+    cmp eax, [tcp_snd_una]
+    jbe .no_ack
+    mov [tcp_snd_una], eax
+.no_ack:
+    ; 载荷
+    mov eax, [tcp_payload_len]
+    test eax, eax
+    jz .check_fin
+    ; 序号必须正好接上(简化:不做乱序重组)
+    mov eax, [edi + 4]
+    bswap eax
+    cmp eax, [tcp_rcv_nxt]
+    jne .need_ack
+    mov eax, [tcp_payload_len]
+    mov [tcp_raw_len], eax
+    ; 缓冲区装不下就只拷能装的(序列号照样推进)
+    mov ecx, eax
+    mov eax, [tcp_rx_len]
+    add eax, ecx
+    cmp eax, TCP_RX_CAP
+    jbe .copy
+    mov ecx, TCP_RX_CAP
+    sub ecx, [tcp_rx_len]
+    test ecx, ecx
+    jle .advance
+.copy:
+    mov edx, ecx
+    mov edi, tcp_rx_buf
+    add edi, [tcp_rx_len]
+    mov esi, [tcp_hdr_ptr]
+    add esi, [tcp_hdr_len]
+    rep movsb
+    add [tcp_rx_len], edx
+.advance:
+    mov eax, [tcp_raw_len]
+    add [tcp_rcv_nxt], eax
+.check_fin:
+    test dword [tcp_flags_tmp], TCP_FLAG_FIN
+    jz .fin_done
+    inc dword [tcp_rcv_nxt]
+    mov dword [tcp_rx_fin], 1
+.fin_done:
+    ; 收到数据/FIN 就回 ACK
+    cmp dword [tcp_raw_len], 0
+    jne .need_ack
+    test dword [tcp_flags_tmp], TCP_FLAG_FIN
+    jz .out
+.need_ack:
+    mov dword [tcp_raw_len], 0
+    mov al, TCP_FLAG_ACK
+    xor esi, esi
+    xor ecx, ecx
+    call tcp_build
+    call tcp_transmit
+.out:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_tcp:shell 命令 tcp <a.b.c.d>[:port] —— 连上去发一个 HTTP/1.0 GET,
+;          打印响应字节数与首行,然后关闭连接(浏览器内核的雏形)
+; ---------------------------------------------------------------------------
+cmd_tcp:
+    pushad
+    cmp dword [net_present], 0
+    je .absent
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .usage
+    ; ---- 解析 "<ip>[:port]" ----
+    mov edi, tcp_ip_str
+    xor ebx, ebx                       ; 端口值
+    xor ecx, ecx                       ; 端口位数
+.parse_ip:
+    mov al, [esi]
+    test al, al
+    jz .ip_end
+    cmp al, ':'
+    je .parse_port_start
+    cmp al, ' '
+    je .parse_port_start
+    mov [edi], al
+    inc edi
+    inc esi
+    jmp .parse_ip
+.parse_port_start:
+    inc esi
+.skip_sp:
+    mov al, [esi]
+    cmp al, ' '
+    jne .parse_port
+    inc esi
+    jmp .skip_sp
+.parse_port:
+    mov al, [esi]
+    test al, al
+    jz .ip_end
+    cmp al, '0'
+    jb .ip_end
+    cmp al, '9'
+    ja .ip_end
+    imul ebx, ebx, 10
+    movzx eax, al
+    sub eax, '0'
+    add ebx, eax
+    inc ecx
+    inc esi
+    jmp .parse_port
+.ip_end:
+    mov byte [edi], 0
+    mov esi, tcp_ip_str
+    call net_parse_ip
+    jc .usage
+    mov [tcp_dst_ip], eax
+    test ecx, ecx
+    jz .default_port
+    mov [tcp_dst_port], bx
+    jmp .have_port
+.default_port:
+    mov word [tcp_dst_port], 80
+.have_port:
+    ; ---- 连接 ----
+    mov esi, tcp_msg_conn
+    call term_print
+    mov eax, [tcp_dst_ip]
+    mov [tcp_tmp_ip], eax
+    mov esi, tcp_tmp_ip
+    call net_print_ip
+    mov al, ':'
+    call term_putc
+    movzx eax, word [tcp_dst_port]
+    call term_print_dec
+    mov al, 10
+    call term_putc
+    mov eax, [tcp_dst_ip]
+    movzx edx, word [tcp_dst_port]
+    call tcp_connect
+    test eax, eax
+    jz .conn_fail
+    mov esi, tcp_msg_established
+    call term_print
+    ; ---- 发 HTTP/1.0 GET ----
+    mov esi, tcp_req_buf
+    mov ecx, tcp_req_len
+    call tcp_send
+    test eax, eax
+    jz .conn_fail
+    mov esi, tcp_msg_sent
+    call term_print
+    mov eax, tcp_req_len
+    call term_print_dec
+    mov esi, tcp_msg_bytes
+    call term_print
+    ; ---- 收响应(等到 FIN 或超时)----
+    mov dword [tcp_tries], 1200000
+.recv_loop:
+    cmp dword [tcp_rx_fin], 0
+    jne .recv_done
+    call net_poll_frame
+    dec dword [tcp_tries]
+    jnz .recv_loop
+.recv_done:
+    mov esi, tcp_msg_recv
+    call term_print
+    mov eax, [tcp_rx_len]
+    call term_print_dec
+    mov esi, tcp_msg_bytes
+    call term_print
+    ; ---- 打首行 ----
+    mov ecx, [tcp_rx_len]
+    test ecx, ecx
+    jz .no_line
+    mov esi, tcp_rx_buf
+    mov edi, tcp_line_buf
+    xor ebx, ebx
+.line_loop:
+    mov al, [esi]
+    cmp al, 13
+    je .line_done
+    cmp al, 10
+    je .line_done
+    test al, al
+    jz .line_done
+    mov [edi], al
+    inc edi
+    inc esi
+    inc ebx
+    cmp ebx, 127
+    jae .line_done
+    dec ecx
+    jnz .line_loop
+.line_done:
+    mov byte [edi], 0
+    mov esi, tcp_msg_response
+    call term_print
+    mov esi, tcp_line_buf
+    call term_print
+    mov al, 10
+    call term_putc
+.no_line:
+    ; ---- 关闭 ----
+    call tcp_close
+    mov esi, tcp_msg_closed
+    call term_print
+    popad
+    ret
+.conn_fail:
+    call tcp_close
+    mov esi, tcp_msg_fail
+    call term_print
+    mov esi, tcp_msg_hint
+    call term_print
+    popad
+    ret
+.usage:
+    mov esi, tcp_msg_usage
+    call term_print
+    popad
+    ret
+.absent:
+    mov esi, net_msg_absent
+    call term_print
+    popad
+    ret
+
+
 ;  数据
 ; ---------------------------------------------------------------------------
 
@@ -2267,3 +2866,57 @@ dns_msg_head      db 'dns: ', 0
 dns_msg_arrow     db ' -> ', 0
 dns_msg_fail      db 'dns: no reply from ', 0
 dns_msg_usage     db 'usage: dns <name>', 10, 0
+
+; ---- M5:TCP 用到的数据 ----
+ns16_ret        dd 0
+tcp_ck_len      dd 0
+tcp_ck_ptr      dd 0
+tcp_ck_sum      dd 0
+tcp_flags_tmp   dd 0
+tcp_tx_payload  dd 0
+tcp_tx_len      dd 0
+tcp_seg_len     dd 0
+tcp_seg_buf     times 1500 db 0
+tcp_pseudo      times 12 db 0
+tcp_ret         dd 0
+twa_want        dd 0
+twa_tries       dd 0
+twa_ret         dd 0
+ts_data         dd 0
+ts_len          dd 0
+ts_ret          dd 0
+tcp_state       dd 0
+tcp_dst_ip      dd 0
+tcp_dst_port    dw 0
+tcp_src_port    dw 0
+tcp_snd_iss     dd 0
+tcp_snd_nxt     dd 0
+tcp_snd_una     dd 0
+tcp_rcv_nxt     dd 0
+tcp_rx_buf      times 16384 db 0
+tcp_rx_len      dd 0
+tcp_rx_fin      dd 0
+tcp_rst         dd 0
+tcp_tries       dd 0
+tcp_ip_ptr      dd 0
+tcp_ip_hlen     dd 0
+tcp_hdr_ptr     dd 0
+tcp_hdr_len     dd 0
+tcp_payload_len dd 0
+tcp_raw_len     dd 0
+tcp_tmp_ip      dd 0
+tcp_ip_str      times 32 db 0
+tcp_line_buf    times 128 db 0
+tcp_req_buf     db 'GET / HTTP/1.0', 13, 10, 13, 10
+tcp_req_len     equ $ - tcp_req_buf
+
+tcp_msg_conn     db 'tcp: connecting to ', 0
+tcp_msg_established db 'tcp: established (SYN-ACK ok)', 10, 0
+tcp_msg_sent     db 'tcp: sent ', 0
+tcp_msg_bytes    db ' bytes', 10, 0
+tcp_msg_recv     db 'tcp: received ', 0
+tcp_msg_response db 'tcp: response: ', 0
+tcp_msg_closed   db 'tcp: closed', 10, 0
+tcp_msg_fail     db 'tcp: connect failed (no SYN-ACK)', 10, 0
+tcp_msg_hint     db '  (QEMU user net: try 10.0.2.100:<port> with guestfwd, or a real host)', 10, 0
+tcp_msg_usage    db 'usage: tcp <a.b.c.d>[:port]', 10, 0

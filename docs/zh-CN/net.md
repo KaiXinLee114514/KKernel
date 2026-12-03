@@ -1,6 +1,6 @@
 [English](../net.md)
 
-# 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS
+# 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP 客户端
 
 网络栈的第一步——**让网卡能收能发,再一层层往上叠协议**。到目前为止落地了:
 
@@ -10,10 +10,13 @@
    一个 ARP 缓存表;
 3. **IPv4 + ICMP**:拼 IP 头、分发收包、`ping` 网关;
 4. **UDP + DHCP**:从 QEMU 用户网络的 DHCP 服务器租到地址(不再只写死);
-5. **DNS**:把 `example.com` 解析成 IPv4 地址。
+5. **DNS**:把 `example.com` 解析成 IPv4 地址;
+6. **TCP 客户端**:三次握手、按段发数据、按序收数据、发 FIN 关闭,并有一个
+   `tcp` 命令:连上服务器发一个 `GET / HTTP/1.0` 再把响应打印出来。
 
 shell 命令:`net`(网卡状态)、`arp`(问网关要 MAC)、`ping [a.b.c.d]`、
-`ip`(配置与 ARP 表)、`dhcp`(跑一遍 DHCP 客户端)、`dns <name>`(查 A 记录)。
+`ip`(配置与 ARP 表)、`dhcp`(跑一遍 DHCP 客户端)、`dns <name>`(查 A 记录)、
+`tcp <ip>[:port]`(发 HTTP/1.0 GET 并打印响应)。
 
 ## 机制 #1:PCI 找卡 + 映射 MMIO
 
@@ -180,6 +183,40 @@ dhcp: ACK   ip=10.0.2.15  mask=255.255.255.0  gw=10.0.2.2  dns=10.0.2.3
 - QEMU 用户网络里 DNS 服务器是 10.0.2.3,slirp 会把查询转发给宿主机 DNS;
   宿主机离线时表现为 `dns: no reply from 10.0.2.3`(测试里对这种情况做了容错)。
 
+## 机制 #8:TCP 客户端(三次握手 / 收发 / 关闭)
+
+TCP 的难点不在"发数据",而在**状态机 + 序号**。这一轮只做主动发起连接的一侧
+(够浏览器抓网页用):单连接、固定窗口 4096、按 1460 字节分段,不做重传。
+
+三次握手:
+
+1. 发 `SYN`(seq=ISS,ack=0),进入 `SYN_SENT`;
+2. 收到 `SYN|ACK`:`rcv_nxt = seq+1`、`snd_una = ack`,进入 `ESTABLISHED`,
+   回一个 `ACK`;
+3. 之后每发一段数据:`snd_nxt += 载荷长度`,再轮询到 `snd_una >= snd_nxt`
+   (ACK 回来才继续)。
+
+收数据:序号正好等于 `rcv_nxt` 才收(不做乱序重组),拷贝进 16 KiB 缓冲,
+`rcv_nxt += 载荷长度`,回 `ACK`。收到 `FIN` 时 `rcv_nxt++`、置结束标志,回
+`ACK` 后关闭连接。
+
+**TCP 必须有校验和**(UDP 可以填 0,TCP 不行),而且要拼伪首部:
+源 IP(4)+ 目的 IP(4)+ 0 + 协议号(6)+ TCP 长度(2),再对"伪首部 + TCP 段"
+求 16 位反码和。少拼伪首部是"包发出去对方不理"最常见的原因。
+
+```
+(* w *) > tcp 10.0.2.100 8080
+tcp: connecting to 10.0.2.100:8080
+tcp: established (SYN-ACK ok)
+tcp: sent 18 bytes
+tcp: received 138 bytes
+tcp: response: HTTP/1.0 200 OK
+tcp: closed
+```
+
+测试用 QEMU 的 `guestfwd`:把 guest 发往 `10.0.2.100:8080` 的连接转发到本机
+`tests/guestfwd_http.py`,所以这套用例不依赖外网。
+
 ## 踩过的坑
 
 - **ARP 的 tha 字段是 6 字节,不是 4**:一开始用 `stosd` 只写了 4 字节,
@@ -198,6 +235,14 @@ dhcp: ACK   ip=10.0.2.15  mask=255.255.255.0  gw=10.0.2.2  dns=10.0.2.3
   伪首部(源/目的 IP + 0 + 协议号 + UDP 长度),我们这轮先省了。
 - **DNS 应答里的名字压缩指针**:ANCOUNT 可能 > 1,逐条解析时名字字段可能
   是 `0xC0xx` 指针而不是标签序列;不处理指针就会把后面的 type/class 读错位。
+- **TCP 的 SYN 和 FIN 都消耗一个序号**:SYN 之后 `snd_nxt = ISS + 1`,
+  FIN 之后 `rcv_nxt++`/`snd_nxt++`;少加这个 1,后面的 ACK 序号会永远差一位。
+- **TCP 校验和不能填 0**:和 UDP 不同,TCP 校验和是强制的,而且必须算上伪首部。
+- **分段的 MSS 要按 IP 层上限倒推**:`net_ip_send` 的载荷上限 1480 字节,
+  减去 20 字节 TCP 头,一段最多 1460 字节载荷。
+- **用 QEMU monitor 自动输入时 '.'/':' 是特殊键名**:`sendkey .` 不认,要
+  `dot`/`shift-semicolon`;`tcp 10.0.2.100:8080` 里的冒号在测试里干脆用空格代替
+  (`tcp 10.0.2.100 8080`)。
 
 ## 测试
 
@@ -210,7 +255,9 @@ make test-net
 `ping` 命令(3 个 echo 的 seq 1/2/3 应答 + `3/3 received`)、`ip` 命令
 (10.0.2.15 / 网关 / MAC / ARP 缓存表),接着 `dhcp` 命令(完整四步 + 租约参数),
 再跑一次 `ip`(mask/dns 来自租约),最后 `dns example.com`(宿主机能解析时必须
-拿到 IPv4 地址;离线环境允许 `no reply`),共 13 项。
+拿到 IPv4 地址;离线环境允许 `no reply`),最后 `tcp 10.0.2.100 8080`
+(握手成功 / 发出 18 字节 GET / 收到响应并打印 `HTTP/1.0 200 OK` / 收到 FIN 后
+`tcp: closed`),共 17 项。
 
 ## 已知限制
 
@@ -222,6 +269,10 @@ make test-net
 - ARP 缓存只有 4 项,且没有过期时间(满了就不再加新项,靠重启清空);
 - IP 层不做 IP 校验和验证,不处理分片/选项;
 - 收到不认识协议的包直接丢弃,没有回 ICMP 不可达。
+- TCP 是**单连接客户端**:没有重传/超时重发、没有窗口调节(固定 4096)、
+  不支持乱序重组、端口固定 `0x4B00`,也不支持 listen 当服务器;
+- TCP 收数据只按顺序接:序号对不上就只回 ACK、等发送方重发(重发我们还没实现,
+  真实网络丢包时会卡住)——这也是下一步要补的。
 
 ## 下一步
 
@@ -232,5 +283,5 @@ make test-net
 3. ~~ICMP `ping`~~(M3 已完成);
 4. ~~UDP + DHCP:从 QEMU 的 DHCP 服务器(10.0.2.2)租地址~~(M4 已完成);
 5. ~~DNS:查 `example.com`~~(M4 已完成);
-6. **TCP**:握手、重传、窗口(下一块硬骨头);
-7. 再往上就是文本浏览器(lynx/links 风格的移植目标)。
+6. ~~TCP 客户端:握手/收发/关闭 + `tcp` 命令~~(M5 已完成,重传/窗口留给后续);
+7. 再往上就是文本浏览器:HTTP 请求 + HTML→文本渲染(lynx/links 风格的目标)。

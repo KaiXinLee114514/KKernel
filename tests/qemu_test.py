@@ -1123,7 +1123,16 @@ def main() -> int:
     # ★ x86-64 start64 用例:qemu-system-i386 的 CPU 模型都把长模式(CPUID LM 位)过滤掉了,
     #   必须用真正的 x86_64 模拟器;其他用例继续用 i386(行为/速度都一致)。
     qemu_bin = "/usr/bin/qemu-system-x86_64" if k64_mode else "qemu-system-i386"
-    net_args = ["-nic", "user,model=e1000"] if net_mode else []
+    # 网络用例:guestfwd 把 guest 发往 10.0.2.100:8080 的 TCP 连接交给
+    # tests/guestfwd_http.py(本机脚本),这样 TCP 用例不依赖外网/宿主机服务,
+    # 任何机器上都能跑;显式指定 e1000 和 MAC 是为了保住已有的 MAC 断言。
+    net_args = []
+    if net_mode:
+        guest_srv = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "guestfwd_http.py")
+        net_args = ["-netdev",
+                    f"user,id=knet,guestfwd=tcp:10.0.2.100:8080-cmd:{guest_srv}",
+                    "-device", "e1000,netdev=knet,mac=52:54:00:12:34:56"]
     k64_args = ["-cpu", "qemu64"] if k64_mode else []
     qemu = subprocess.Popen(
         [qemu_bin, *drive,
@@ -1309,6 +1318,20 @@ def main() -> int:
             else:
                 results.append(("dns:发出查询并打印结果(宿主机离线,允许 no reply)",
                                 has("dns: example.com"), "dns: ..."))
+
+            # ---- M5:TCP(guestfwd 把 10.0.2.100:8080 接到本机小脚本)----
+            net_run("tcp 10.0.2.100 8080", 8.0)
+            results.append(("tcp:三次握手成功(SYN / SYN-ACK / ACK)",
+                            has("tcp: established (SYN-ACK ok)"),
+                            "tcp: established (SYN-ACK ok)"))
+            results.append(("tcp:发出 HTTP/1.0 GET 请求",
+                            has("tcp: sent 18 bytes"),
+                            "tcp: sent 18 bytes"))
+            results.append(("tcp:收到响应并打印状态行",
+                            has("tcp: received ") and has("tcp: response: HTTP/1.0 200 OK"),
+                            "tcp: received 138 bytes / tcp: response: HTTP/1.0 200 OK"))
+            results.append(("tcp:收到 FIN 后发 ACK 并关闭连接",
+                            has("tcp: closed"), "tcp: closed"))
             return report(results)
 
         if k64_mode:

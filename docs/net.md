@@ -1,6 +1,6 @@
 [简体中文](zh-CN/net.md)
 
-# Networking, Part 1: Intel e1000 Driver + ARP + IPv4/ICMP + UDP/DHCP/DNS
+# Networking, Part 1: Intel e1000 Driver + ARP + IPv4/ICMP + UDP/DHCP/DNS + a TCP Client
 
 The first steps of a network stack: **make the NIC able to receive and transmit,
 then stack protocols on top, one layer at a time**. So far:
@@ -12,11 +12,14 @@ then stack protocols on top, one layer at a time**. So far:
 3. **IPv4 + ICMP**: build IP headers, dispatch received packets, `ping` the gateway;
 4. **UDP + DHCP**: lease an address from QEMU user networking's DHCP server instead
    of only hard-coding it;
-5. **DNS**: resolve `example.com` into an IPv4 address.
+5. **DNS**: resolve `example.com` into an IPv4 address;
+6. a **TCP client**: three-way handshake, segmented send, in-order receive, FIN
+   shutdown — plus a `tcp` command that connects, sends `GET / HTTP/1.0` and prints
+   the response.
 
 Shell commands: `net` (NIC status), `arp` (ask the gateway for its MAC),
 `ping [a.b.c.d]`, `ip` (config + ARP cache), `dhcp` (run the DHCP client once),
-`dns <name>` (A-record lookup).
+`dns <name>` (A-record lookup), `tcp <ip>[:port]` (HTTP/1.0 GET + print response).
 
 ## Mechanism #1: find the card via PCI, map its MMIO
 
@@ -201,6 +204,42 @@ dhcp: ACK   ip=10.0.2.15  mask=255.255.255.0  gw=10.0.2.2  dns=10.0.2.3
   the host's DNS. If the host is offline you get `dns: no reply from 10.0.2.3`
   (the test tolerates that case).
 
+## Mechanism #8: a TCP client (handshake / send / receive / close)
+
+The hard part of TCP is not sending bytes, it is the **state machine plus sequence
+numbers**. This round only implements the active-connector side (enough for a
+browser to fetch pages): one connection, fixed window 4096, 1460-byte segments, no
+retransmission yet.
+
+Three-way handshake:
+
+1. send `SYN` (seq=ISS, ack=0), enter `SYN_SENT`;
+2. on `SYN|ACK`: `rcv_nxt = seq+1`, `snd_una = ack`, enter `ESTABLISHED`, reply `ACK`;
+3. each data segment: `snd_nxt += payload length`, then poll until
+   `snd_una >= snd_nxt` (wait for the ACK before continuing).
+
+Receive: accept only when the segment's sequence equals `rcv_nxt` (no
+reordering/assembly), copy into a 16 KiB buffer, `rcv_nxt += payload length`, send
+`ACK`. On `FIN`: `rcv_nxt++`, set a flag, ACK and close.
+
+**TCP checksums are mandatory** (UDP may use 0, TCP may not), and they cover a
+pseudo-header: source IP (4) + dest IP (4) + 0 + protocol (6) + TCP length (2),
+then the 16-bit one's-complement sum over "pseudo-header + TCP segment". Forgetting
+the pseudo-header is the classic "packet goes out but the peer never answers".
+
+```
+(* w *) > tcp 10.0.2.100 8080
+tcp: connecting to 10.0.2.100:8080
+tcp: established (SYN-ACK ok)
+tcp: sent 18 bytes
+tcp: received 138 bytes
+tcp: response: HTTP/1.0 200 OK
+tcp: closed
+```
+
+The test uses QEMU's `guestfwd`: connections from the guest to `10.0.2.100:8080` are
+forwarded to `tests/guestfwd_http.py` on the host, so the suite needs no internet.
+
 ## Pitfalls hit along the way
 
 - **The ARP `tha` field is 6 bytes, not 4**: at first `stosd` wrote only 4 bytes, so
@@ -239,7 +278,7 @@ the MAC and `link=up`; then it runs `net` (ring addresses / counters), `arp`
 (10.0.2.15 / gateway / MAC / ARP cache), `dhcp` (all four steps + lease parameters),
 `ip` again (mask/dns from the lease) and finally `dns example.com` (a real IPv4 answer
 is required when the host can resolve; offline environments may get `no reply`) —
-13 assertions in total.
+17 assertions in total.
 
 ## Known limitations
 
@@ -253,7 +292,12 @@ is required when the host can resolve; offline environments may get `no reply`) 
   reboot clears it);
 - the IP layer does not validate IP checksums and does not handle fragmentation or
   options;
-- unknown protocols are silently dropped; no ICMP unreachable is generated.
+- unknown protocols are silently dropped; no ICMP unreachable is generated;
+- TCP is a **single-connection client**: no retransmission/timeouts, no window
+  shaping (fixed 4096), no out-of-order reassembly, fixed source port `0x4B00`, and
+  no server/listen mode;
+- TCP receives in order only: a sequence mismatch just ACKs and waits for a
+  retransmission we cannot yet trigger (a real-world loss would stall).
 
 ## Next
 
@@ -265,5 +309,6 @@ bone remains:
 3. ~~ICMP `ping`~~ (M3 done);
 4. ~~UDP + DHCP: lease an address from QEMU's DHCP server (10.0.2.2)~~ (M4 done);
 5. ~~DNS: resolve `example.com`~~ (M4 done);
-6. **TCP**: handshake, retransmission, windows (the next hard bone);
-7. above that, a text browser (a lynx/links-style porting target).
+6. ~~TCP client: handshake/send/receive/close + `tcp` command~~ (M5 done;
+   retransmission/windows later);
+7. above that, a text browser: HTTP fetch + HTML-to-text rendering (the lynx/links-style target).
