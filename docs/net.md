@@ -312,6 +312,26 @@ The tag buffer (`http_tag_buf`) was also grown to 96 bytes: a long
 `<a href="http://host:port/path">` truncated at 30 bytes breaks the URL (hit in
 practice: `follow 3` sent only `GET /`).
 
+## Verified on the real internet
+
+Without `guestfwd`, plain `-nic user,model=e1000` (QEMU user-mode NAT) also reaches
+the real internet:
+
+```
+(* w *) > browse example.com
+browse: resolving example.com
+browse: resolved -> 104.20.23.154
+browse: GET / from 104.20.23.154:80
+browse: connected, waiting for response...
+browse: received 888 bytes of HTTP response
+Example Domain
+This domain is for use in documentation examples without needing permission. ...
+browse: done (connection closed)
+```
+
+So a single command inside KKernel can cross NAT, fetch a real web page over HTTP and
+render it as text.
+
 ## Pitfalls hit along the way
 
 - **The ARP `tha` field is 6 bytes, not 4**: at first `stosd` wrote only 4 bytes, so
@@ -368,6 +388,18 @@ then M7: the page renders `[1] Page Two` / `[2] Page Three` / `[3] Absolute Page
 `links` lists all three (root-relative / relative / absolute), `follow 1/2/3` opens
 each of them, and `browse 10.0.2.100 8080/redir` follows the 302 to `/page2`
 — 32 assertions in total.
+
+- **ARP only resolves the next hop, not the final destination**: for an off-subnet
+  address, ARPing the final destination gets no reply and the frame is never sent
+  (symptom: gateway `10.0.2.2` and guestfwd `10.0.2.100` work, but a real external IP
+  always ends in `connect failed (no SYN-ACK)` — a packet dump shows not even a SYN
+  leaves). The fix: compare (dst ^ our_ip) & netmask — same subnet ARPs the
+  destination, otherwise ARP the **default gateway** MAC while the IP header keeps the
+  final destination address.
+- **The DNS return value**: `dns_parse` returned 1 for success (the answer is in
+  `net_dns_ans`), but `net_dns_lookup` returned that 1 as if it were the IPv4 address,
+  so `browse example.com` printed `resolved -> 1.0.0.0` and the connection failed.
+  Returning the address from `net_dns_ans` (0 = failure) fixed it.
 
 ## Known limitations
 

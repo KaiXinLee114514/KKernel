@@ -304,6 +304,24 @@ browse: done (connection closed)
 顺带给 `http_tag_buf` 扩到 96 字节:长 URL 的 `<a href="http://host:port/path">`
 如果只存 30 字节,链接会被截断(踩过:`follow 3` 只发出 `GET /`)。
 
+## 真实外网验证
+
+不用 `guestfwd`,直接 `-nic user,model=e1000`(QEMU 用户网络 NAT)也能真的上网:
+
+```
+(* w *) > browse example.com
+browse: resolving example.com
+browse: resolved -> 104.20.23.154
+browse: GET / from 104.20.23.154:80
+browse: connected, waiting for response...
+browse: received 888 bytes of HTTP response
+Example Domain
+This domain is for use in documentation examples without needing permission. ...
+browse: done (connection closed)
+```
+
+也就是 KKernel 里敲一条命令,就能跨过 NAT 把真实网站的 HTML 抓下来并渲染成文本。
+
 ## 踩过的坑
 
 - **ARP 的 tha 字段是 6 字节,不是 4**:一开始用 `stosd` 只写了 4 字节,
@@ -348,7 +366,7 @@ make test-net
 `ping` 命令(3 个 echo 的 seq 1/2/3 应答 + `3/3 received`)、`ip` 命令
 (10.0.2.15 / 网关 / MAC / ARP 缓存表),接着 `dhcp` 命令(完整四步 + 租约参数),
 再跑一次 `ip`(mask/dns 来自租约),最后 `dns example.com`(宿主机能解析时必须
-拿到 IPv4 地址;离线环境允许 `no reply`),最后 `tcp 10.0.2.100 8080`
+拿到真实的 IPv4 地址;离线环境允许 `no reply`),最后 `tcp 10.0.2.100 8080`
 (握手成功 / 发出 18 字节 GET / 收到响应并打印 `HTTP/1.0 200 OK` / 收到 FIN 后
 `tcp: closed`),最后 `browse 10.0.2.100 8080`(GET 行 / 建连 / 收到响应 /
 渲染出 `Welcome to KKernel` / 实体解码 `Hello & welcome` / 行内 `<tag>` 保留 /
@@ -357,6 +375,16 @@ make test-net
 `links` 列出三种链接,`follow 1/2/3` 分别打开根相对 / 相对 / 绝对链接,
 `browse 10.0.2.100 8080/redir` 跟随 302 到 `/page2` 并渲染出正文,
 共 32 项。
+
+- **ARP 只能解析"下一跳",不能解析最终目的 IP**:发送给外网地址时,如果直接对
+  目的 IP 发 ARP 请求,没人会应答,帧根本发不出去(症状:网关 `10.0.2.2`、guestfwd
+  `10.0.2.100` 都能连,但真实外网 IP 一直 `connect failed (no SYN-ACK)`,抓包连 SYN
+  都看不到)。正确做法:先判断目的地址是否同网段——同网段 ARP 目的地址,不同网段
+  ARP **默认网关**的 MAC,而 IP 头里的目的地址仍写最终地址。
+- **DNS 查询的返回值**:`dns_parse` 返回 1 表示成功(答案在 `net_dns_ans`),
+  `net_dns_lookup` 一开始直接把这个 1 当 IPv4 地址返回,于是 `browse example.com`
+  打印 `resolved -> 1.0.0.0`、连接自然失败。改成返回 `net_dns_ans` 里的地址
+  (0 表示失败)后正常。
 
 ## 已知限制
 

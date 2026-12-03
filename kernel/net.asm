@@ -967,6 +967,17 @@ net_ip_send:
     mov dword [nis_mac], net_mac_broadcast
     jmp .have_mac
 .unicast:
+    ; 路由:同网段直接解析目的地址;不同网段则解析默认网关,
+    ; 由网关转发(IP 头里的目的地址仍是最终目的地址)
+    mov eax, [nis_dst]
+    xor eax, [net_our_ip]
+    and eax, [net_netmask]
+    jz .arp_dst
+    mov eax, [net_gw_ip]
+    jmp .arp_go
+.arp_dst:
+    mov eax, [nis_dst]
+.arp_go:
     call net_arp_resolve
     test eax, eax
     jz .fail
@@ -1994,7 +2005,7 @@ dns_parse:
     ret
 
 ; ---------------------------------------------------------------------------
-;  net_dns_lookup:esi=域名 -> eax=1 成功(IP 在 net_dns_ans)/0 失败
+;  net_dns_lookup:esi=域名 -> eax=解析出的 IPv4 地址(网络字节序,0=失败)
 ; ---------------------------------------------------------------------------
 net_dns_lookup:
     pushad
@@ -2013,6 +2024,9 @@ net_dns_lookup:
     test eax, eax
     jz .fail
     call dns_parse
+    test eax, eax
+    jz .fail
+    mov eax, [net_dns_ans]
     mov [dns_ret], eax
     popad
     mov eax, [dns_ret]
