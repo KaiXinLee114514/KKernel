@@ -1,6 +1,6 @@
 [简体中文](zh-CN/net.md)
 
-# Networking, Part 1: Intel e1000 Driver + ARP + IPv4/ICMP + UDP/DHCP/DNS + a TCP Client
+# Networking, Part 1: Intel e1000 Driver + ARP + IPv4/ICMP + UDP/DHCP/DNS + a TCP Client + a Text Browser
 
 The first steps of a network stack: **make the NIC able to receive and transmit,
 then stack protocols on top, one layer at a time**. So far:
@@ -15,11 +15,16 @@ then stack protocols on top, one layer at a time**. So far:
 5. **DNS**: resolve `example.com` into an IPv4 address;
 6. a **TCP client**: three-way handshake, segmented send, in-order receive, FIN
    shutdown — plus a `tcp` command that connects, sends `GET / HTTP/1.0` and prints
-   the response.
+   the response;
+7. **HTTP + HTML-to-text rendering**: the `browse <url>` command fetches a page,
+   strips tags, skips `<script>`/`<style>`, decodes HTML entities and wraps the text
+   at 78 columns — the core of a lynx/links-style text browser.
 
 Shell commands: `net` (NIC status), `arp` (ask the gateway for its MAC),
 `ping [a.b.c.d]`, `ip` (config + ARP cache), `dhcp` (run the DHCP client once),
-`dns <name>` (A-record lookup), `tcp <ip>[:port]` (HTTP/1.0 GET + print response).
+`dns <name>` (A-record lookup), `tcp <ip>[:port]` (HTTP/1.0 GET + print response),
+`browse <host|ip>[:port][/path]` (fetch a page and render it as plain text, e.g.
+`browse 10.0.2.100 8080` or `browse example.com/`).
 
 ## Mechanism #1: find the card via PCI, map its MMIO
 
@@ -240,6 +245,50 @@ tcp: closed
 The test uses QEMU's `guestfwd`: connections from the guest to `10.0.2.100:8080` are
 forwarded to `tests/guestfwd_http.py` on the host, so the suite needs no internet.
 
+## Mechanism #9: HTTP client + HTML-to-text rendering (`browse`)
+
+`browse` glues the previous eight layers into a "look at a web page" command:
+
+1. parse the URL `http://host[:port][/path]` or `host[:port][/path]`; a numeric host
+   goes through `net_parse_ip`, otherwise `net_dns_lookup`; default port 80 and path `/`.
+   (For the QEMU monitor test the port may also be separated by a space:
+   `browse 10.0.2.100 8080`.)
+2. open a TCP connection and send an HTTP/1.0 request:
+   `GET <path> HTTP/1.0\r\nHost: <host>\r\nConnection: close\r\n\r\n`
+3. receive until the peer sends FIN; skip the response headers (the first blank line)
+   and hand the body to the renderer.
+4. the renderer is a small state machine:
+   - text outside tags is emitted character by character, runs of whitespace collapse
+     to one space;
+   - `<script>`/`<style>` blocks are skipped entirely;
+   - `<pre>` preserves whitespace and line breaks;
+   - entities are decoded (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&nbsp;`, ...);
+   - block tags (`p`/`div`/`li`/`ul`/`tr`/`table`/`h1`..`h6` ...) start a new line,
+     `br` breaks a line, `hr` draws a `----` rule, images render as `[image]`;
+   - lines wrap at 78 columns.
+
+```
+(* w *) > browse 10.0.2.100 8080
+browse: GET / from 10.0.2.100:8080
+browse: connected, waiting for response...
+browse: received 138 bytes of HTTP response
+Welcome to KKernel
+Hello & welcome to the text browser.
+line two <tag>
+item one
+item two
+  pre  formatted
+  second line
+----------------------------------------
+[image]
+browse: done (connection closed)
+```
+
+The test also goes through QEMU `guestfwd`: `10.0.2.100:8080` is forwarded to
+`tests/guestfwd_http.py`, which serves a page with `<h1>`/`<p>&amp;`/`<script>`/
+`<ul>`/`<pre>`/`<hr>`/`<img>`; the assertions check that the rendered text is
+correct, shows `[image]`, and contains no `<script>` content.
+
 ## Pitfalls hit along the way
 
 - **The ARP `tha` field is 6 bytes, not 4**: at first `stosd` wrote only 4 bytes, so
@@ -250,6 +299,17 @@ forwarded to `tests/guestfwd_http.py` on the host, so the suite needs no interne
   only. Writing `RDT = idx+1` stalls the ring: only the first frame (the ARP reply) was
   received, `rx pkts` stopped growing and every `ping` timed out. A packet capture showed
   the gateway *did* answer the ICMP echo replies -- the bug was the ring, not the network.
+- **The TCP checksum "dialect" bug (odd lengths)**: `net_sum16` accumulates
+  little-endian 16-bit words and stores AX little-endian — for *even* lengths that
+  exactly equals the network-order checksum, but for odd lengths the trailing byte
+  must be added as the *low* byte (no shift), otherwise the checksum is off by a
+  constant. The symptom was very confusing: the `tcp` command (18-byte request)
+  worked, while `browse` (55-byte request) connected and then the data was dropped —
+  a packet dump showed the guest sent the PSH segment but the server never ACKed it,
+  and recomputing the checksum showed `0x03BC` instead of `0xF9C5`. Fix: drop the
+  `shl eax, 8` on the trailing byte.
+- **TCP SYN and FIN both consume a sequence number**, and a TCP checksum may never
+  be 0 (unlike UDP) and must include the pseudo-header.
 - **Fast sendkey drops keys**: driving QEMU's monitor to type root/root, keystrokes
   less than ~0.2 s apart get lost (login fails); ≥0.3 s apart is stable. That is why
   `type_text` in the test harness uses the delay it does.
@@ -276,9 +336,12 @@ make test-net
 the MAC and `link=up`; then it runs `net` (ring addresses / counters), `arp`
 (gateway MAC + rx/tx counters), `ping` (seq 1/2/3 replies + `3/3 received`), `ip`
 (10.0.2.15 / gateway / MAC / ARP cache), `dhcp` (all four steps + lease parameters),
-`ip` again (mask/dns from the lease) and finally `dns example.com` (a real IPv4 answer
-is required when the host can resolve; offline environments may get `no reply`) —
-17 assertions in total.
+`ip` again (mask/dns from the lease), `dns example.com` (a real IPv4 answer is
+required when the host can resolve; offline environments may get `no reply`),
+`tcp 10.0.2.100 8080` (handshake / 18-byte GET / status line / FIN close) and finally
+`browse 10.0.2.100 8080` (GET line / connect / `Welcome to KKernel` / entity decode /
+inline `<tag>` text / list and `[image]` / no `<script>` content / connection closed)
+— 25 assertions in total.
 
 ## Known limitations
 
@@ -294,10 +357,15 @@ is required when the host can resolve; offline environments may get `no reply`) 
   options;
 - unknown protocols are silently dropped; no ICMP unreachable is generated;
 - TCP is a **single-connection client**: no retransmission/timeouts, no window
-  shaping (fixed 4096), no out-of-order reassembly, fixed source port `0x4B00`, and
-  no server/listen mode;
+  shaping (fixed 4096), no out-of-order reassembly, and only a tiny ephemeral source
+  port range (`0x4B00`–`0x4B1F`, rotated per connection to avoid 4-tuple reuse); no
+  server/listen mode;
 - TCP receives in order only: a sequence mismatch just ACKs and waits for a
   retransmission we cannot yet trigger (a real-world loss would stall).
+- `browse` is only a **text-browser core**: HTTP/1.0 + a single page, no redirects,
+  no proxy/auth, no cookies, no forms, no link navigation/history, no CSS layout, no
+  image decoding and no HTTPS (TLS is a separate large project); its job is to prove
+  the TCP/IP stack can carry a real application.
 
 ## Next
 
@@ -311,4 +379,8 @@ bone remains:
 5. ~~DNS: resolve `example.com`~~ (M4 done);
 6. ~~TCP client: handshake/send/receive/close + `tcp` command~~ (M5 done;
    retransmission/windows later);
-7. above that, a text browser: HTTP fetch + HTML-to-text rendering (the lynx/links-style target).
+7. ~~text browser: HTTP fetch + HTML-to-text rendering + `browse` command~~
+   (M6 done, see Mechanism #9 above);
+8. further improvements: TCP retransmission/timeout/sliding window, DNS cache,
+   HTTP redirects and multi-level link navigation, GET/POST forms, then evaluate
+   porting/implementing more of a real browser (part of lynx/links).

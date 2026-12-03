@@ -1332,6 +1332,29 @@ def main() -> int:
                             "tcp: received 138 bytes / tcp: response: HTTP/1.0 200 OK"))
             results.append(("tcp:收到 FIN 后发 ACK 并关闭连接",
                             has("tcp: closed"), "tcp: closed"))
+
+            # ---- M6:文本浏览器 browse(HTTP + HTML→文本渲染)----
+            net_run("browse 10.0.2.100 8080", 12.0)
+            results.append(("browse:解析 URL 并发起 HTTP GET",
+                            has("browse: GET / from 10.0.2.100:8080"),
+                            "browse: GET / from 10.0.2.100:8080"))
+            results.append(("browse:TCP 建连并收到 HTTP 响应",
+                            has("browse: connected") and has("browse: received "),
+                            "browse: connected, waiting for response..." ))
+            results.append(("browse:渲染 <h1> 标题文字",
+                            has("Welcome to KKernel"), "Welcome to KKernel"))
+            results.append(("browse:HTML 实体解码(&amp; → &)",
+                            has("Hello & welcome"), "Hello & welcome to the text browser."))
+            results.append(("browse:剥离标签并保留行内 <tag> 文本",
+                            has("line two <tag>"), "line two <tag>"))
+            results.append(("browse:列表与 <img> 渲染",
+                            has("item one") and has("item two") and has("[image]"),
+                            "item one / item two / [image]"))
+            results.append(("browse:<script> 内容被跳过",
+                            not has("var secret"), "不应出现 var secret"))
+            results.append(("browse:完成后关闭连接",
+                            has("browse: done (connection closed)"),
+                            "browse: done (connection closed)"))
             return report(results)
 
         if k64_mode:

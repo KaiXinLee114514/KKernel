@@ -52,6 +52,7 @@ ip            show our IPv4 config (address / mask / gateway / DNS) and the ARP 
 dhcp          run the DHCP client once (DISCOVER/OFFER/REQUEST/ACK) and print the leased address/mask/gateway/DNS
 dns <name>    resolve a host name to an IPv4 address over DNS (10.0.2.3:53, A record)
 tcp <ip>[:port] open a TCP connection (default port 80), send GET / HTTP/1.0, print the response size and status line, then close
+browse <host|ip>[:port][/path]  fetch a web page and render it with the text-browser core: strip tags, skip script/style, decode entities, wrap at 78 columns (e.g. browse 10.0.2.100 8080)
 date [fmt]    read the CMOS clock: bare date prints date + time + weekday; add ymd / mdy / dmy / time
               to change the format
 style [name]  change the prompt style: kao (kaomoji (・ω・), errors become (；ω；), default) /

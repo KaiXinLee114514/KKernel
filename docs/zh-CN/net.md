@@ -1,6 +1,6 @@
 [English](../net.md)
 
-# 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP 客户端
+# 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP 客户端 + 文本浏览器
 
 网络栈的第一步——**让网卡能收能发,再一层层往上叠协议**。到目前为止落地了:
 
@@ -12,11 +12,16 @@
 4. **UDP + DHCP**:从 QEMU 用户网络的 DHCP 服务器租到地址(不再只写死);
 5. **DNS**:把 `example.com` 解析成 IPv4 地址;
 6. **TCP 客户端**:三次握手、按段发数据、按序收数据、发 FIN 关闭,并有一个
-   `tcp` 命令:连上服务器发一个 `GET / HTTP/1.0` 再把响应打印出来。
+   `tcp` 命令:连上服务器发一个 `GET / HTTP/1.0` 再把响应打印出来;
+7. **HTTP + HTML→文本渲染 + 文本浏览器内核**:`browse <url>` 抓一个网页,
+   剥掉标签/跳过 script/style、解 HTML 实体、按行折行排版,输出成纯文本 ——
+   这就是 lynx/links 式文本浏览器的最核心部分。
 
 shell 命令:`net`(网卡状态)、`arp`(问网关要 MAC)、`ping [a.b.c.d]`、
 `ip`(配置与 ARP 表)、`dhcp`(跑一遍 DHCP 客户端)、`dns <name>`(查 A 记录)、
-`tcp <ip>[:port]`(发 HTTP/1.0 GET 并打印响应)。
+`tcp <ip>[:port]`(发 HTTP/1.0 GET 并打印响应)、
+`browse <host|ip>[:port][/path]`(抓网页并渲染成纯文本,例如
+`browse 10.0.2.100 8080` 或 `browse example.com/`)。
 
 ## 机制 #1:PCI 找卡 + 映射 MMIO
 
@@ -217,6 +222,46 @@ tcp: closed
 测试用 QEMU 的 `guestfwd`:把 guest 发往 `10.0.2.100:8080` 的连接转发到本机
 `tests/guestfwd_http.py`,所以这套用例不依赖外网。
 
+## 机制 #9:HTTP 客户端 + HTML→文本渲染(browse 文本浏览器)
+
+`browse` 把前 8 层拼起来做成一个能"看网页"的命令:
+
+1. 解析 URL:`http://host[:port][/path]` 或 `host[:port][/path]`;host 是纯数字
+   就直接 `net_parse_ip`,否则 `net_dns_lookup`;缺省端口 80、缺省路径 `/`。
+   (为了 QEMU monitor 自动测试方便,端口也可以用空格分隔:`browse 10.0.2.100 8080`。)
+2. TCP 连接到 host:port,发一个 HTTP/1.0 请求:
+   `GET <path> HTTP/1.0\r\nHost: <host>\r\nConnection: close\r\n\r\n`
+3. 收响应直到对方发 FIN;跳过响应头(找第一个空行),只把 body 交给渲染器。
+4. 渲染器是一个很小的状态机:
+   - 标签外的文本 → 逐字符输出,连续空白折叠成一个空格;
+   - `<script>`/`<style>` 整段跳过(所以页脚统计脚本不会混进正文);
+   - `<pre>` 里保留原始空白和换行;
+   - 实体解码:`&amp;` `&lt;` `&gt;` `&quot;` `&#39;` `&nbsp;` 等;
+   - 块级标签(`p`/`div`/`li`/`ul`/`tr`/`table`/`h1`..`h6` 等)之前换行,
+     `br` 换行,`hr` 画一行 `----`,图片显示成 `[image]`;
+   - 78 列自动折行。
+
+```
+(* w *) > browse 10.0.2.100 8080
+browse: GET / from 10.0.2.100:8080
+browse: connected, waiting for response...
+browse: received 138 bytes of HTTP response
+Welcome to KKernel
+Hello & welcome to the text browser.
+line two <tag>
+item one
+item two
+  pre  formatted
+  second line
+----------------------------------------
+[image]
+browse: done (connection closed)
+```
+
+测试同样走 QEMU `guestfwd`:把 `10.0.2.100:8080` 接到 `tests/guestfwd_http.py`,
+它回一个带 `<h1>`/`<p>&amp;`/`<script>`/`<ul>`/`<pre>`/`<hr>`/`<img>` 的页面,
+断言渲染结果里没有 `<script>` 内容、但有正确的文本和 `[image]`。
+
 ## 踩过的坑
 
 - **ARP 的 tha 字段是 6 字节,不是 4**:一开始用 `stosd` 只写了 4 字节,
@@ -240,6 +285,12 @@ tcp: closed
 - **TCP 校验和不能填 0**:和 UDP 不同,TCP 校验和是强制的,而且必须算上伪首部。
 - **分段的 MSS 要按 IP 层上限倒推**:`net_ip_send` 的载荷上限 1480 字节,
   减去 20 字节 TCP 头,一段最多 1460 字节载荷。
+- **TCP 校验和的"方言" bug(奇数长度)**:`net_sum16` 按小端 16 位字累加、
+  最后把 AX 小端写回内存,对**偶数长度**恰好等于网络字节序校验和;但奇数长度时
+  尾字节要按"低字节"加入(不左移),否则校验和差一个固定值。表现非常有迷惑性:
+  `tcp` 命令(18 字节请求)正常,`browse`(55 字节请求)却一直连上又被丢弃——
+  抓包看到 guest 发了 PSH 数据包、服务器只回"没确认这段"的 ACK,重算校验和才发现
+  是 0x03BC vs 应有的 0xF9C5。修法:去掉尾字节的 `shl eax, 8`。
 - **用 QEMU monitor 自动输入时 '.'/':' 是特殊键名**:`sendkey .` 不认,要
   `dot`/`shift-semicolon`;`tcp 10.0.2.100:8080` 里的冒号在测试里干脆用空格代替
   (`tcp 10.0.2.100 8080`)。
@@ -257,7 +308,10 @@ make test-net
 再跑一次 `ip`(mask/dns 来自租约),最后 `dns example.com`(宿主机能解析时必须
 拿到 IPv4 地址;离线环境允许 `no reply`),最后 `tcp 10.0.2.100 8080`
 (握手成功 / 发出 18 字节 GET / 收到响应并打印 `HTTP/1.0 200 OK` / 收到 FIN 后
-`tcp: closed`),共 17 项。
+`tcp: closed`),最后 `browse 10.0.2.100 8080`(GET 行 / 建连 / 收到响应 /
+渲染出 `Welcome to KKernel` / 实体解码 `Hello & welcome` / 行内 `<tag>` 保留 /
+列表与 `[image]` / `<script>` 内容不出现 / `browse: done (connection closed)`),
+共 25 项。
 
 ## 已知限制
 
@@ -273,6 +327,9 @@ make test-net
   不支持乱序重组、端口固定 `0x4B00`,也不支持 listen 当服务器;
 - TCP 收数据只按顺序接:序号对不上就只回 ACK、等发送方重发(重发我们还没实现,
   真实网络丢包时会卡住)——这也是下一步要补的。
+- `browse` 只是"文本浏览器内核":只支持 HTTP/1.0 + 单独一个页面,不支持重定向、
+  代理/认证、Cookie、表单、链接跳转/历史、CSS 布局、图片解码,也不支持 HTTPS
+  (TLS 是另一个大坑);它的定位是证明"TCP/IP 栈能撑起真实应用"。
 
 ## 下一步
 
@@ -284,4 +341,7 @@ make test-net
 4. ~~UDP + DHCP:从 QEMU 的 DHCP 服务器(10.0.2.2)租地址~~(M4 已完成);
 5. ~~DNS:查 `example.com`~~(M4 已完成);
 6. ~~TCP 客户端:握手/收发/关闭 + `tcp` 命令~~(M5 已完成,重传/窗口留给后续);
-7. 再往上就是文本浏览器:HTTP 请求 + HTML→文本渲染(lynx/links 风格的目标)。
+7. ~~文本浏览器:HTTP 请求 + HTML→文本渲染 + `browse` 命令~~(M6 已完成,见上文机制 #9);
+8. 之后的增强方向:TCP 重传/超时/滑动窗口、DNS 缓存、HTTP 重定向与
+   多级链接跳转、表单 GET/POST,再评估把更完整的浏览器(lynx/links 的一部分)
+   移植/实现进来。

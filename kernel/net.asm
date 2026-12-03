@@ -703,8 +703,9 @@ net_checksum:
 .tail:
     test ecx, ecx
     jz .fold
+    ; 本函数按小端 16 位字累加、调用方以 AX 小端写回内存,等价于网络字节序
+    ; 校验和;奇数尾字节必须按"低字节"加入(不左移),否则奇数长度会算错。
     movzx eax, byte [esi]
-    shl eax, 8
     add ebx, eax
 .fold:
     mov eax, ebx
@@ -2121,8 +2122,9 @@ net_sum16:
 .tail:
     test ecx, ecx
     jz .fold
+    ; 本函数按小端 16 位字累加、调用方以 AX 小端写回内存,等价于网络字节序
+    ; 校验和;奇数尾字节必须按"低字节"加入(不左移),否则奇数长度会算错。
     movzx eax, byte [esi]
-    shl eax, 8
     add ebx, eax
 .fold:
     mov eax, ebx
@@ -2283,7 +2285,12 @@ tcp_connect:
     mov [tcp_dst_ip], eax
     mov ax, dx
     mov [tcp_dst_port], ax
-    mov word [tcp_src_port], TCP_SRC_PORT
+    ; 每次连接用不同的源端口(0x4B00~0x4B1F 轮转):否则连续两次连接
+    ; 4 元组相同,QEMU slirp 会把第二次的 SYN 当成旧连接的重传丢掉。
+    call pit_get_ticks
+    and eax, 0x1F
+    add eax, TCP_SRC_PORT
+    mov [tcp_src_port], ax
     mov dword [tcp_state], 1
     mov dword [tcp_rx_len], 0
     mov dword [tcp_rx_fin], 0
@@ -2682,6 +2689,785 @@ cmd_tcp:
     ret
 
 
+
+; ===========================================================================
+;  M6:HTTP 客户端 + HTML→文本渲染 —— browse <url> 命令(文本浏览器内核)
+;    可接受 "http://host[:port][/path]" 或 "host[:port][/path]";
+;    host 是纯数字 IP 就直接用,否则先走 DNS(net_dns_lookup)。
+;    响应(HTTP 头 + HTML)收在 tcp_rx_buf 里,跳过头部后做标签剥离/换行/
+;    实体解码,按 78 列折行输出。
+; ===========================================================================
+HTTP_REQ_MAX   equ 512
+
+; ---------------------------------------------------------------------------
+;  http_append:esi=源字符串,edi=目标 → edi 前移(用于拼请求)
+; ---------------------------------------------------------------------------
+http_append:
+    pushad
+    mov [ha_src], esi
+    mov [ha_dst], edi
+    mov esi, [ha_src]
+    mov edi, [ha_dst]
+.loop:
+    lodsb
+    test al, al
+    jz .done
+    stosb
+    jmp .loop
+.done:
+    mov [ha_end], edi
+    popad
+    mov edi, [ha_end]
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_parse:解析 cmd_arg("<url>") → http_host / http_path / http_port
+;    -> eax=1 成功 / 0 失败
+; ---------------------------------------------------------------------------
+http_parse:
+    pushad
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .fail
+    ; 跳过 "http://"
+    cmp byte [esi], 'h'
+    jne .after_scheme
+    cmp byte [esi + 1], 't'
+    jne .after_scheme
+    cmp byte [esi + 2], 't'
+    jne .after_scheme
+    cmp byte [esi + 3], 'p'
+    jne .after_scheme
+    cmp byte [esi + 4], ':'
+    jne .after_scheme
+    cmp byte [esi + 5], '/'
+    jne .after_scheme
+    cmp byte [esi + 6], '/'
+    jne .after_scheme
+    add esi, 7
+.after_scheme:
+    mov edi, http_host
+.host_loop:
+    mov al, [esi]
+    test al, al
+    jz .host_done
+    cmp al, ':'
+    je .host_done
+    cmp al, '/'
+    je .host_done
+    cmp al, ' '
+    je .host_done
+    mov [edi], al
+    inc edi
+    inc esi
+    jmp .host_loop
+.host_done:
+    mov byte [edi], 0
+    cmp byte [http_host], 0
+    je .fail
+    mov word [http_port], 80
+    cmp byte [esi], ':'
+    je .port
+    cmp byte [esi], '/'
+    je .path
+    cmp byte [esi], ' '
+    je .space_port
+    jmp .path_default
+.port:
+    inc esi
+    jmp .port_parse
+.space_port:
+.sp1:
+    cmp byte [esi], ' '
+    jne .port_parse
+    inc esi
+    jmp .sp1
+.port_parse:
+    xor ebx, ebx
+    xor ecx, ecx
+.port_loop:
+    mov al, [esi]
+    cmp al, '0'
+    jb .port_done
+    cmp al, '9'
+    ja .port_done
+    imul ebx, ebx, 10
+    movzx eax, al
+    sub eax, '0'
+    add ebx, eax
+    inc ecx
+    inc esi
+    jmp .port_loop
+.port_done:
+    test ecx, ecx
+    jz .path
+    mov [http_port], bx
+.sp2:
+    cmp byte [esi], ' '
+    jne .path
+    inc esi
+    jmp .sp2
+.path:
+    cmp byte [esi], 0
+    jne .copy_path
+.path_default:
+    mov byte [http_path], '/'
+    mov byte [http_path + 1], 0
+    jmp .ok
+.copy_path:
+    mov edi, http_path
+.path_loop:
+    mov al, [esi]
+    test al, al
+    jz .path_done
+    mov [edi], al
+    inc edi
+    inc esi
+    jmp .path_loop
+.path_done:
+    mov byte [edi], 0
+.ok:
+    mov dword [http_ret], 1
+    popad
+    mov eax, 1
+    ret
+.fail:
+    mov dword [http_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_build_request:用 http_host/http_path 拼 "GET … HTTP/1.0\r\nHost: …\r\n\r\n"
+;    -> http_req_buf / http_req_len
+; ---------------------------------------------------------------------------
+http_build_request:
+    pushad
+    mov edi, http_req_buf
+    mov esi, http_msg_get
+    call http_append
+    mov esi, http_path
+    call http_append
+    mov esi, http_msg_http10
+    call http_append
+    mov esi, http_msg_host
+    call http_append
+    mov esi, http_host
+    call http_append
+    mov esi, http_msg_crlf
+    call http_append
+    mov esi, http_msg_connclose
+    call http_append
+    mov esi, http_msg_crlf
+    call http_append
+    mov esi, http_msg_crlf
+    call http_append
+    mov eax, http_req_buf
+    neg eax
+    add eax, edi
+    mov [http_req_len], eax
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_find_body:esi=缓冲,ecx=长度 -> eax=正文偏移(0=没找到)
+; ---------------------------------------------------------------------------
+http_find_body:
+    pushad
+    mov [hfb_ptr], esi
+    mov [hfb_len], ecx
+    xor ebx, ebx
+.scan:
+    mov eax, [hfb_len]
+    sub eax, 4
+    cmp ebx, eax
+    ja .fail
+    mov esi, [hfb_ptr]
+    add esi, ebx
+    cmp dword [esi], 0x0A0D0A0D
+    je .found
+    inc ebx
+    jmp .scan
+.found:
+    add ebx, 4
+    mov [hfb_ret], ebx
+    popad
+    mov eax, [hfb_ret]
+    ret
+.fail:
+    mov dword [hfb_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_tag_eq:esi=标签名,edi=候选名 -> eax=1 匹配(候选是标签的前缀,
+;              且标签下一个字符是 0 或空格)
+; ---------------------------------------------------------------------------
+http_tag_eq:
+    pushad
+    mov [hte_a], esi
+    mov [hte_b], edi
+.ll:
+    mov esi, [hte_a]
+    mov edi, [hte_b]
+.ll2:
+    mov al, [edi]
+    test al, al
+    jz .match
+    mov dl, [esi]
+    cmp dl, 0
+    je .no
+    cmp dl, ' '
+    je .no
+    cmp dl, al
+    jne .no
+    inc esi
+    inc edi
+    mov [hte_a], esi
+    mov [hte_b], edi
+    jmp .ll2
+.match:
+    mov dword [hte_ret], 1
+    popad
+    mov eax, 1
+    ret
+.no:
+    mov dword [hte_ret], 0
+    popad
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_newline:输出换行并把列清零
+; ---------------------------------------------------------------------------
+http_newline:
+    pushad
+    mov al, 10
+    call term_putc
+    mov dword [hr_col], 0
+    mov dword [hr_space], 1
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_put:al=字符 -> 输出(超 78 列自动折行)
+; ---------------------------------------------------------------------------
+http_put:
+    pushad
+    mov [hp_ch], al
+    cmp al, 10
+    je .nl
+    cmp dword [hr_col], 78
+    jb .emit
+    call http_newline
+.emit:
+    mov al, [hp_ch]
+    call term_putc
+    inc dword [hr_col]
+    mov dword [hr_space], 0
+    popad
+    ret
+.nl:
+    call http_newline
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_entity:esi=指向 '&' 的指针 -> eax=解码字符(0=不认识),ecx=消耗字节
+; ---------------------------------------------------------------------------
+http_entity:
+    pushad
+    mov [he_ptr], esi
+    ; &amp;
+    cmp byte [esi + 1], 'a'
+    jne .lt
+    cmp byte [esi + 2], 'm'
+    jne .no
+    cmp byte [esi + 3], 'p'
+    jne .no
+    cmp byte [esi + 4], ';'
+    jne .no
+    mov dword [he_ret], 0x26
+    mov dword [he_use], 5
+    jmp .ok
+.lt:
+    cmp byte [esi + 1], 'l'
+    jne .gt
+    cmp byte [esi + 2], 't'
+    jne .no
+    cmp byte [esi + 3], ';'
+    jne .no
+    mov dword [he_ret], 0x3C
+    mov dword [he_use], 4
+    jmp .ok
+.gt:
+    cmp byte [esi + 1], 'g'
+    jne .quot
+    cmp byte [esi + 2], 't'
+    jne .no
+    cmp byte [esi + 3], ';'
+    jne .no
+    mov dword [he_ret], 0x3E
+    mov dword [he_use], 4
+    jmp .ok
+.quot:
+    cmp byte [esi + 1], 'q'
+    jne .hash
+    cmp byte [esi + 2], 'u'
+    jne .no
+    cmp byte [esi + 3], 'o'
+    jne .no
+    cmp byte [esi + 4], 't'
+    jne .no
+    cmp byte [esi + 5], ';'
+    jne .no
+    mov dword [he_ret], 0x22
+    mov dword [he_use], 6
+    jmp .ok
+.hash:
+    cmp byte [esi + 1], '#'
+    jne .nbsp
+    cmp byte [esi + 2], '3'
+    jne .no
+    cmp byte [esi + 3], '9'
+    jne .no
+    cmp byte [esi + 4], ';'
+    jne .no
+    mov dword [he_ret], 0x27
+    mov dword [he_use], 5
+    jmp .ok
+.nbsp:
+    cmp byte [esi + 1], 'n'
+    jne .no
+    cmp byte [esi + 2], 'b'
+    jne .no
+    cmp byte [esi + 3], 's'
+    jne .no
+    cmp byte [esi + 4], 'p'
+    jne .no
+    cmp byte [esi + 5], ';'
+    jne .no
+    mov dword [he_ret], 0x20
+    mov dword [he_use], 6
+    jmp .ok
+.ok:
+    popad
+    mov eax, [he_ret]
+    mov ecx, [he_use]
+    ret
+.no:
+    mov dword [he_ret], 0
+    mov dword [he_use], 0
+    popad
+    xor eax, eax
+    xor ecx, ecx
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_tag_handle:处理一个标签(hr_tag_buf 里是去掉 '<' '>' 的内容)
+; ---------------------------------------------------------------------------
+http_tag_handle:
+    pushad
+    ; ---- 在 <script>/<style> 里:只认结束标签 ----
+    cmp dword [hr_skip], 0
+    je .normal
+    cmp dword [hr_tag_end], 0
+    je .out
+    mov esi, hr_tag_buf
+    mov edi, http_t_script
+    call http_tag_eq
+    test eax, eax
+    jnz .end_skip
+    mov esi, hr_tag_buf
+    mov edi, http_t_style
+    call http_tag_eq
+    test eax, eax
+    jz .out
+.end_skip:
+    mov dword [hr_skip], 0
+    jmp .out
+.normal:
+    ; <pre>
+    mov esi, hr_tag_buf
+    mov edi, http_t_pre
+    call http_tag_eq
+    test eax, eax
+    jz .no_pre
+    cmp dword [hr_tag_end], 0
+    jne .pre_off
+    mov dword [hr_pre], 1
+    jmp .out
+.pre_off:
+    mov dword [hr_pre], 0
+    jmp .out
+.no_pre:
+    ; <script> / <style> 开始 → 跳过文本
+    mov esi, hr_tag_buf
+    mov edi, http_t_script
+    call http_tag_eq
+    test eax, eax
+    jz .no_script
+    cmp dword [hr_tag_end], 0
+    jne .out
+    mov dword [hr_skip], 1
+    jmp .out
+.no_script:
+    mov esi, hr_tag_buf
+    mov edi, http_t_style
+    call http_tag_eq
+    test eax, eax
+    jz .no_style
+    cmp dword [hr_tag_end], 0
+    jne .out
+    mov dword [hr_skip], 1
+    jmp .out
+.no_style:
+    ; <br> → 换行
+    mov esi, hr_tag_buf
+    mov edi, http_t_br
+    call http_tag_eq
+    test eax, eax
+    jz .no_br
+    call http_newline
+    jmp .out
+.no_br:
+    ; <hr> → 分隔线
+    mov esi, hr_tag_buf
+    mov edi, http_t_hr
+    call http_tag_eq
+    test eax, eax
+    jz .no_hr
+    call http_newline
+    mov dword [hx_cnt], 40
+.hr_loop:
+    mov al, '-'
+    call term_putc
+    dec dword [hx_cnt]
+    jnz .hr_loop
+    call http_newline
+    jmp .out
+.no_hr:
+    ; <img> → 占位符
+    mov esi, hr_tag_buf
+    mov edi, http_t_img
+    call http_tag_eq
+    test eax, eax
+    jz .no_img
+    mov esi, http_msg_img
+    call term_print
+    jmp .out
+.no_img:
+    ; 块级标签:p/div/li/ul/tr/table/h1..h6 → 换行
+    mov esi, hr_tag_buf
+    mov edi, http_t_block
+    call http_tag_eq
+    test eax, eax
+    jnz .block
+    mov esi, hr_tag_buf
+    mov edi, http_t_div
+    call http_tag_eq
+    test eax, eax
+    jnz .block
+    mov esi, hr_tag_buf
+    mov edi, http_t_li
+    call http_tag_eq
+    test eax, eax
+    jnz .block
+    mov esi, hr_tag_buf
+    mov edi, http_t_ul
+    call http_tag_eq
+    test eax, eax
+    jnz .block
+    mov esi, hr_tag_buf
+    mov edi, http_t_tr
+    call http_tag_eq
+    test eax, eax
+    jnz .block
+    ; h2..h6:标签名以 'h' + 数字开头
+    mov esi, hr_tag_buf
+    cmp byte [esi], 'h'
+    jne .out
+    mov al, [esi + 1]
+    cmp al, '2'
+    jb .out
+    cmp al, '6'
+    ja .out
+.block:
+.block:
+    cmp dword [hr_col], 0
+    je .out
+    call http_newline
+.out:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_render:esi=HTML 文本,ecx=长度 → 渲染到终端
+; ---------------------------------------------------------------------------
+http_render:
+    pushad
+    mov [hr_ptr], esi
+    mov [hr_len], ecx
+    mov dword [hr_state], 0
+    mov dword [hr_skip], 0
+    mov dword [hr_pre], 0
+    mov dword [hr_col], 0
+    mov dword [hr_space], 1
+    mov dword [hr_tag_end], 0
+    mov dword [hr_tag_len], 0
+    xor ebx, ebx
+.loop:
+    cmp ebx, [hr_len]
+    jae .done
+    mov esi, [hr_ptr]
+    movzx eax, byte [esi + ebx]
+    inc ebx
+    mov [hr_ch], al
+    cmp dword [hr_state], 0
+    jne .in_tag
+    ; ---- 文本 ----
+    mov al, [hr_ch]
+    cmp al, '<'
+    jne .text_char
+    mov dword [hr_state], 1
+    mov dword [hr_tag_len], 0
+    mov dword [hr_tag_end], 0
+    jmp .loop
+.text_char:
+    cmp dword [hr_skip], 0
+    jne .loop
+    ; 空白(空格/回车/换行/制表):<pre> 里原样,否则折叠
+    cmp al, ' '
+    je .space
+    cmp al, 13
+    je .space
+    cmp al, 10
+    je .space
+    cmp al, 9
+    je .space
+    cmp al, '&'
+    jne .plain
+    push esi
+    add esi, ebx
+    dec esi
+    call http_entity
+    pop esi
+    test eax, eax
+    jz .emit_amp
+    dec ecx
+    add ebx, ecx
+    call http_put
+    jmp .loop
+.emit_amp:
+    mov al, '&'
+    call http_put
+    jmp .loop
+.plain:
+    cmp dword [hr_pre], 0
+    jne .emit_plain
+    ; 非 pre 下,前一个字符是空格则吃掉
+    cmp dword [hr_space], 0
+    je .emit_plain
+    cmp al, ' '
+    je .loop
+.emit_plain:
+    call http_put
+    jmp .loop
+.space:
+    cmp dword [hr_pre], 0
+    jne .emit_space
+    cmp dword [hr_space], 0
+    jne .loop
+    mov al, ' '
+    call http_put
+    jmp .loop
+.emit_space:
+    mov al, [hr_ch]
+    cmp al, ' '
+    je .emit_space_ok
+    mov al, 10
+.emit_space_ok:
+    call http_put
+    jmp .loop
+.in_tag:
+    mov al, [hr_ch]
+    cmp al, '>'
+    je .tag_close
+    ; 首次字符 '/':结束标签
+    cmp dword [hr_tag_len], 0
+    jne .tag_store
+    cmp al, '/'
+    jne .tag_store
+    mov dword [hr_tag_end], 1
+    jmp .loop
+.tag_store:
+    cmp dword [hr_tag_len], 30
+    jae .loop
+    mov edi, hr_tag_buf
+    add edi, [hr_tag_len]
+    mov [edi], al
+    inc dword [hr_tag_len]
+    jmp .loop
+.tag_close:
+    mov dword [hr_state], 0
+    mov edi, hr_tag_buf
+    add edi, [hr_tag_len]
+    mov byte [edi], 0
+    call http_tag_handle
+    jmp .loop
+.done:
+    call http_newline
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_browse:shell 命令 browse <url> —— 抓一个 HTTP 页面并渲染成文本
+; ---------------------------------------------------------------------------
+cmd_browse:
+    pushad
+    cmp dword [net_present], 0
+    je .absent
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .usage
+    call http_parse
+    test eax, eax
+    jz .usage
+    ; ---- 解析主机(数字 IP 或 DNS)----
+    ; 判断是否全为数字和 '.'
+    mov esi, http_host
+    mov ecx, 0
+.ip_scan:
+    mov al, [esi]
+    test al, al
+    jz .ip_scan_done
+    cmp al, '.'
+    je .ip_next
+    cmp al, '0'
+    jb .not_ip
+    cmp al, '9'
+    ja .not_ip
+.ip_next:
+    inc esi
+    inc ecx
+    jmp .ip_scan
+.ip_scan_done:
+    test ecx, ecx
+    jz .usage
+    mov esi, http_host
+    call net_parse_ip
+    jc .usage
+    mov [http_ip], eax
+    jmp .resolved
+.not_ip:
+    mov esi, http_msg_resolve
+    call term_print
+    mov esi, http_host
+    call term_print
+    mov al, 10
+    call term_putc
+    mov esi, http_host
+    call net_dns_lookup
+    test eax, eax
+    jz .dns_fail
+    mov [http_ip], eax
+    mov esi, http_msg_resolved
+    call term_print
+    mov esi, http_ip
+    call net_print_ip
+    mov al, 10
+    call term_putc
+.resolved:
+    ; ---- 连接 ----
+    mov esi, http_msg_get2
+    call term_print
+    mov esi, http_path
+    call term_print
+    mov esi, http_msg_from
+    call term_print
+    mov esi, http_ip
+    call net_print_ip
+    mov al, ':'
+    call term_putc
+    movzx eax, word [http_port]
+    call term_print_dec
+    mov al, 10
+    call term_putc
+    mov eax, [http_ip]
+    movzx edx, word [http_port]
+    call tcp_connect
+    test eax, eax
+    jz .conn_fail
+    mov esi, http_msg_conn
+    call term_print
+    ; ---- 发请求 ----
+    call http_build_request
+    mov esi, http_req_buf
+    mov ecx, [http_req_len]
+    call tcp_send
+    test eax, eax
+    jz .conn_fail
+    ; ---- 收响应 ----
+    mov dword [tcp_tries], 1200000
+.recv_loop:
+    cmp dword [tcp_rx_fin], 0
+    jne .recv_done
+    call net_poll_frame
+    dec dword [tcp_tries]
+    jnz .recv_loop
+.recv_done:
+    mov esi, http_msg_recv
+    call term_print
+    mov eax, [tcp_rx_len]
+    call term_print_dec
+    mov esi, http_msg_bytes
+    call term_print
+    mov esi, tcp_rx_buf
+    mov ecx, [tcp_rx_len]
+    call http_find_body
+    test eax, eax
+    jz .no_body
+    ; 渲染正文
+    mov esi, tcp_rx_buf
+    add esi, eax
+    mov ecx, [tcp_rx_len]
+    sub ecx, eax
+    call http_render
+    mov esi, http_msg_end
+    call term_print
+    call tcp_close
+    popad
+    ret
+.no_body:
+    mov esi, http_msg_nobody
+    call term_print
+    call tcp_close
+    popad
+    ret
+.conn_fail:
+    mov esi, http_msg_fail
+    call term_print
+    call tcp_close
+    popad
+    ret
+.dns_fail:
+    mov esi, http_msg_dnsfail
+    call term_print
+    popad
+    ret
+.usage:
+    mov esi, http_msg_usage
+    call term_print
+    popad
+    ret
+.absent:
+    mov esi, net_msg_absent
+    call term_print
+    popad
+    ret
+
+
 ;  数据
 ; ---------------------------------------------------------------------------
 
@@ -2920,3 +3706,69 @@ tcp_msg_closed   db 'tcp: closed', 10, 0
 tcp_msg_fail     db 'tcp: connect failed (no SYN-ACK)', 10, 0
 tcp_msg_hint     db '  (QEMU user net: try 10.0.2.100:<port> with guestfwd, or a real host)', 10, 0
 tcp_msg_usage    db 'usage: tcp <a.b.c.d>[:port]', 10, 0
+
+; ---- M6:HTTP/HTML 浏览器用到的数据 ----
+ha_src          dd 0
+ha_dst          dd 0
+ha_end          dd 0
+htt_ret         dd 0
+hte_a           dd 0
+hte_b           dd 0
+hte_ret         dd 0
+he_ptr          dd 0
+he_ret          dd 0
+he_use          dd 0
+hfb_ptr         dd 0
+hfb_len         dd 0
+hfb_ret         dd 0
+hp_ch           dd 0
+hx_cnt          dd 0
+hr_ptr          dd 0
+hr_len          dd 0
+hr_state        dd 0
+hr_skip         dd 0
+hr_pre          dd 0
+hr_col          dd 0
+hr_space        dd 0
+hr_tag_len      dd 0
+hr_tag_end      dd 0
+hr_ch           dd 0
+hr_tag_buf      times 34 db 0
+http_ret        dd 0
+http_host       times 64 db 0
+http_path       times 128 db 0
+http_port       dw 80
+http_ip         dd 0
+http_req_buf    times HTTP_REQ_MAX db 0
+http_req_len    dd 0
+
+http_t_script   db 'script', 0
+http_t_style    db 'style', 0
+http_t_pre      db 'pre', 0
+http_t_br       db 'br', 0
+http_t_hr       db 'hr', 0
+http_t_img      db 'img', 0
+http_t_block    db 'p', 0
+http_t_div      db 'div', 0
+http_t_li       db 'li', 0
+http_t_ul       db 'ul', 0
+http_t_tr       db 'tr', 0
+
+http_msg_get      db 'GET ', 0
+http_msg_http10   db ' HTTP/1.0', 13, 10, 0
+http_msg_host     db 'Host: ', 0
+http_msg_crlf     db 13, 10, 0
+http_msg_connclose db 'Connection: close', 0
+http_msg_get2     db 'browse: GET ', 0
+http_msg_from     db ' from ', 0
+http_msg_conn     db 'browse: connected, waiting for response...', 10, 0
+http_msg_recv     db 'browse: received ', 0
+http_msg_bytes    db ' bytes of HTTP response', 10, 0
+http_msg_end      db 'browse: done (connection closed)', 10, 0
+http_msg_nobody   db 'browse: no HTTP body found (bad response?)', 10, 0
+http_msg_fail     db 'browse: connect failed (no SYN-ACK)', 10, 0
+http_msg_dnsfail  db 'browse: DNS lookup failed', 10, 0
+http_msg_resolve  db 'browse: resolving ', 0
+http_msg_resolved db 'browse: resolved -> ', 0
+http_msg_img      db '[image]', 0
+http_msg_usage    db 'usage: browse <host|ip>[:port][/path]', 10, 0

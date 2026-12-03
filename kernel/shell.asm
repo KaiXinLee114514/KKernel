@@ -4963,6 +4963,7 @@ n_arp    db 'arp', 0
 n_ping   db 'ping', 0
 n_tcp    db 'tcp', 0
 n_ip     db 'ip', 0
+n_browse db 'browse', 0
 n_dhcp   db 'dhcp', 0
 n_dns    db 'dns', 0
 n_shell  db 'shell', 0
@@ -5129,6 +5130,7 @@ cmd_table:
     dd n_ping,   cmd_ping
     dd n_tcp,    cmd_tcp
     dd n_ip,     cmd_ip
+    dd n_browse, cmd_browse
     dd n_dhcp,   cmd_dhcp
     dd n_dns,    cmd_dns
     dd n_shell,  cmd_shell
@@ -5308,6 +5310,7 @@ msg_help db \
     'ping [a.b.c.d] send 3 ICMP echo requests (default: gateway 10.0.2.2)', 10, \
     'ip            show IPv4 config (ip/mask/gw/dns) and the ARP cache table', 10, \
     'tcp <ip>[:p]  open a TCP connection, send an HTTP/1.0 GET and print the response header', 10, \
+    'browse <url>  fetch an HTTP page and render its HTML as plain text (browser core)', 10, \
     'dhcp          run the DHCP client (DISCOVER/OFFER/REQUEST/ACK) and show the lease', 10, \
     'dns <name>    resolve a host name to an IPv4 address via DNS (10.0.2.3:53)', 10, \
     'tty           console TTY: state / on / off (ANSI) / ascii / utf8 / esc (ESC demo)', 10, \
