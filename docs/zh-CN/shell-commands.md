@@ -39,6 +39,8 @@ A | B         管道(顺序执行,最多 4 段):A 的屏幕输出被内核吃进
 usbdisk       只读裸盘 U 盘(USB 大容量储存):裸 usbdisk 看设备信息(INQUIRY/容量);
               usbdisk read <lba> 读一个扇区打印 64B / hexdump <lba> 看完整 512B /
               mbr 解分区表 / sense 读 SCSI 感应数据
+net           看网卡:Intel e1000 的 PCI 地址 / BAR / MAC / link / RX-TX 环地址 / 收发包计数
+arp           广播 ARP 问网关 10.0.2.2 的 MAC(顺带验证收发通路),打印应答的 MAC
 date [fmt]    读 CMOS 时钟:裸 date 打日期+时间+星期,加 ymd / mdy / dmy / time 换格式
 style [名字]  换提示符样式:kao(颜文字 (・ω・),报错变 (；ω；),默认)/ plain(朴素 >)/ moe(萌:かいかーねる>,报错带吐槽)/ dos(C:\>)/ c64(READY.);裸 style 看现在用的哪个
 pci [b:s.f]   PCI 总线枚举:裸 pci 列出总线上所有设备,加 0:1.2 这种地址看单台详情

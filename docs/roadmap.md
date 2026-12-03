@@ -8,6 +8,8 @@
 
 **Just landed: PCI bus enumeration** — a single `pci` command lists every device in the machine (vendor:device, class name, IRQ), and `pci 0:1.2` shows one device in detail; on QEMU you see the whole set at once: IDE, USB (UHCI), display, NIC (see [docs/pci.md](pci.md)). **This is the road paved for USB** — to read a USB keyboard you first need to know where the USB controller is and where its register window (that I/O BAR) is mapped.
 
+**One step further: networking, part 1** — the e1000 NIC driver + ARP land: find the card via PCI, map BAR0 at `0xD0000000`, polled RX/TX descriptor rings, and ARP asks the gateway `10.0.2.2` for its MAC (see [docs/net.md](net.md)). The shell gets `net` (status) and `arp` (ask the gateway). With send/receive working, the stack grows upward: ARP cache → IPv4 → ICMP (ping) → UDP/DHCP → DNS → TCP.
+
 Before that came **ring 3 user mode + the rc.conf service/event store** — programs run at CPL=3, can't touch kernel pages, and die if they do while the kernel stays calm (see "Programs run in ring 3" in the [architecture doc](architecture.md)). Before that, **multiple shells**: four shells, each a kernel thread, `Ctrl+←/→` switches focus in the keyboard interrupt, and when one is stuck in `run HANG` another keeps working (see "Multiple shells" in the [architecture doc](architecture.md)). One step before that: kernel threads + preemptive round-robin (save state and switch stacks in the PIT's IRQ0, `ps`/`spawn`/`kill`) and `date` (reading the CMOS real-time clock).
 
 Things you could pick up next:

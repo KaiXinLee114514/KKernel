@@ -529,6 +529,9 @@ COL_ERR    equ 0x0C                    ; 亮红
     ; 给以后的 USB 驱动用)
     call pci_scan
 
+    ; 网络:e1000 网卡(找到才报一行;没网卡就安静地关掉,shell 里 net 会提示)
+    call net_init
+
     ; USB:UHCI 控制器 + 端口枚举(失败只打一行,不停机;没有 USB 控制器时静默)
     call usb_init
     call usbdisk_init                       ; USB 大容量储存(没插 U 盘就静默)

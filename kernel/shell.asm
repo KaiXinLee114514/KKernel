@@ -4958,6 +4958,8 @@ n_date   db 'date', 0
 n_pci    db 'pci', 0
 n_usb    db 'usb', 0
 n_usbdisk db 'usbdisk', 0
+n_net    db 'net', 0
+n_arp    db 'arp', 0
 n_shell  db 'shell', 0
 n_ps     db 'ps', 0
 n_fork   db 'fork', 0
@@ -5117,6 +5119,8 @@ cmd_table:
     dd n_pci,    cmd_pci
     dd n_usb,    cmd_usb
     dd n_usbdisk, cmd_usbdisk
+    dd n_net,    cmd_net
+    dd n_arp,    cmd_arp
     dd n_shell,  cmd_shell
     dd n_ps,     cmd_ps
     dd n_fork,   cmd_fork
@@ -5289,6 +5293,8 @@ msg_help db \
     'pci [b:s.f]   list the PCI devices on bus 0, or show one in detail', 10, \
     'usb           UHCI controller / ports / USB keyboard status', 10, \
     'usbdisk       USB mass storage (read-only): info / read <lba> / hexdump <lba> / mbr / sense', 10, \
+    'net           Intel e1000 NIC: BAR / MAC / link / RX-TX ring status', 10, \
+    'arp           broadcast an ARP request for the gateway (10.0.2.2) and show the reply', 10, \
     'tty           console TTY: state / on / off (ANSI) / ascii / utf8 / esc (ESC demo)', 10, \
     'whoami        print the current login user and uid', 10, \
     'su <user>     switch user (super only; no password prompt)', 10, \

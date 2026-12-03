@@ -1035,7 +1035,8 @@ def main() -> int:
     swap_mode = "--swap" in argv            # swap:页换出/换入 + 大匿名堆(默认 -m 16)
     swap_cold_mode = "--swap-cold" in argv  # swap 对照:大内存下全部驻留(-m 64,不换出)
     k64_mode = "--k64" in argv              # x86-64:start64 → 长模式 → 独立 64 位内核
-    posix_mode = "--posix" in argv          # POSIX 转译层:int 0x80 sys_write/sys_exit
+    posix_mode = "--posix" in argv          # POSIX 转译层
+    net_mode = "--net" in argv              # 网络:e1000 驱动 + net/arp 命令:int 0x80 sys_write/sys_exit
     mem_mib = 128                           # QEMU 物理内存(-m):swap 测试用 16/64
     if "--mem" in argv:
         mem_mib = int(argv[argv.index("--mem") + 1])
@@ -1048,7 +1049,7 @@ def main() -> int:
                          "--usb-ehci", "--usb-hotplug",
                          "--mine", "--proc",
                          "--tty", "--login", "--sched", "--jobctl", "--wait-race",
-                         "--swap", "--swap-cold", "--k64", "--posix")]
+                         "--swap", "--swap-cold", "--k64", "--posix", "--net")]
     if "--mem" in argv:
         i = argv.index("--mem")
         del argv[i:i + 2]
@@ -1122,6 +1123,7 @@ def main() -> int:
     # ★ x86-64 start64 用例:qemu-system-i386 的 CPU 模型都把长模式(CPUID LM 位)过滤掉了,
     #   必须用真正的 x86_64 模拟器;其他用例继续用 i386(行为/速度都一致)。
     qemu_bin = "/usr/bin/qemu-system-x86_64" if k64_mode else "qemu-system-i386"
+    net_args = ["-nic", "user,model=e1000"] if net_mode else []
     k64_args = ["-cpu", "qemu64"] if k64_mode else []
     qemu = subprocess.Popen(
         [qemu_bin, *drive,
@@ -1133,7 +1135,7 @@ def main() -> int:
          # `pci 0:1.2` 那组断言就对不上了。
          # ⚠️ 别在这里插 usb-kbd:QEMU 的 sendkey 会改投 USB 键盘,
          #    整套 PS/2 键盘用例(还有 shell 打字)会全部失灵。
-         "-usb", *usb_args, *usb_kbd_args, *usb_ehci_args,
+         "-usb", *usb_args, *usb_kbd_args, *usb_ehci_args, *net_args,
          "-monitor", f"unix:{sock},server,nowait",
          "-qmp", f"unix:{qmp_sock},server,nowait"],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -1233,6 +1235,35 @@ def main() -> int:
                 shot.save("build/screen.png")
                 print(f"(图形模式 {shot.size[0]}×{shot.size[1]},已存 build/screen.png)")
             return 0
+
+        if net_mode:
+            # ---- 网络:e1000 驱动 + ARP(QEMU user 网络,网关 10.0.2.2)----
+            results = []
+            results.append(("启动日志:e1000 网卡被识别",
+                            has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
+            results.append(("硬件 MAC 地址正确", has("52:54:00:12:34:56"),
+                            "mac=52:54:00:12:34:56"))
+            results.append(("link up(STATUS.LU)", has("link=up"), "link=up"))
+
+            def net_run(line: str, wait: float = 1.5) -> None:
+                mon.type_text(line)
+                mon.sendkey("ret")
+                time.sleep(wait)
+                rescan()
+
+            net_run("net", 1.5)
+            results.append(("net 命令:打印 RX/TX 环地址与收发包计数",
+                            has("rx ring @") and has("tx ring @") and has("rx pkts="),
+                            "rx ring @0x...  tx ring @0x...  rx pkts=0  tx pkts=0"))
+
+            net_run("arp", 4.0)
+            results.append(("arp:收到网关 10.0.2.2 的 ARP 应答",
+                            has("arp: reply from 10.0.2.2 is 52:55:0A:00:02:02"),
+                            "arp: reply from 10.0.2.2 is 52:55:0A:00:02:02"))
+            results.append(("arp:发包/收包计数都涨了(真收发)",
+                            has("rx pkts=1") and has("tx pkts=1"),
+                            "rx pkts=1  tx pkts=1"))
+            return report(results)
 
         if k64_mode:
             # ---- x86-64 start64:32 位内核 → 长模式 → 独立 64 位内核(Phase 1 MVP)----

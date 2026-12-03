@@ -34,6 +34,7 @@ kmain:                                  ; 32 位内核入口(stub 里 jmp 0x1000
 %include "utf8.asm"                      ; UTF-8 解码
 %include "ata.asm"                       ; ATA 硬盘 PIO
 %include "pci.asm"                       ; PCI 总线枚举(USB 的前置工作)
+%include "net.asm"                       ; Intel e1000 网卡驱动(网络栈第一步)
 %include "usb.asm"                       ; UHCI + HID 键盘(第一步,只有键盘)
 %include "ehci.asm"                      ; USB 2.0 EHCI 控制器(高速)
 %include "usb2.asm"                      ; 双控制器分发 + 热插拔

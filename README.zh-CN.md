@@ -3,7 +3,7 @@
 # KKernel
 
 **一个从零手写的 32 位 x86 操作系统。**
-(...!才...才不是专门为你写的README呢...碰巧罢了...! 哼!zako!baka!!((つд⊂)))
+(...!才...才不是专门为你写的README呢...碰巧罢了...! 哼!雑魚!バカ!!((つд⊂)))
 引导扇区、保护模式、分页、抢占调度、图形终端、FAT 文件系统、设备层、管道、多 shell、系统内 C 编译器、USB 大容量存储——全部自己实现，不 fork 任何现成内核。
 
 不是教学演示，也不是课程作业：每次提交都要求能启动、能通过自动化测试、有文档。(哪个混蛋说我这是教学系统的?!)
@@ -160,6 +160,7 @@ docs/        架构、踩坑、shell 命令、子系统文档
 | [docs/zh-CN/encoding.md](docs/zh-CN/encoding.md) | UTF-8、字库、拼音输入法 |
 | [docs/zh-CN/programs.md](docs/zh-CN/programs.md) | 用户程序(SDK) 与 int 0x30 API |
 | [docs/zh-CN/pci.md](docs/zh-CN/pci.md) | PCI 总线枚举 |
+| [docs/zh-CN/net.md](docs/zh-CN/net.md) | 网络(一):Intel e1000 驱动 + ARP |
 | [docs/zh-CN/usb-disk.md](docs/zh-CN/usb-disk.md) | USB 大容量储存（读写 + FAT16/FAT32 挂载） |
 | [docs/zh-CN/pipes.md](docs/zh-CN/pipes.md) | 顺序管道实现 |
 | [docs/zh-CN/devices.md](docs/zh-CN/devices.md) | `/DEV` 设备层 |

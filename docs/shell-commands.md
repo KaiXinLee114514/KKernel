@@ -45,6 +45,8 @@ A | B         pipe (sequential, max 4 stages): A's screen output is swallowed by
 usbdisk       read-only raw USB disk (USB mass storage): bare usbdisk shows device info (INQUIRY/capacity);
               usbdisk read <lba> reads one sector and prints 64 B / hexdump <lba> shows the full 512 B /
               mbr decodes the partition table / sense reads the SCSI sense data
+net           show the NIC: e1000 PCI address / BAR / MAC / link / RX-TX rings / packet counters
+arp           broadcast an ARP request for the gateway 10.0.2.2 and print the MAC that answers
 date [fmt]    read the CMOS clock: bare date prints date + time + weekday; add ymd / mdy / dmy / time
               to change the format
 style [name]  change the prompt style: kao (kaomoji (・ω・), errors become (；ω；), default) /

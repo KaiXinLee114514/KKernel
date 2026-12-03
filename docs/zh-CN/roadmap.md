@@ -11,6 +11,11 @@
 (见 [docs/pci.md](../pci.md))。**这是给 USB 铺的路** —— 想读 USB 键盘,得先知道
 USB 控制器在哪、它的寄存器窗口(那个 I/O BAR)开在哪儿。
 
+**再往下:网络(一)** —— e1000 网卡驱动 + ARP 落地:PCI 找卡、把 BAR0 映射到
+`0xD0000000`、RX/TX 描述符环轮询收发,ARP 问网关 `10.0.2.2` 要 MAC
+(见 [docs/net.md](../net.md))。shell 里 `net` 看状态、`arp` 问网关。
+网卡能收发了,后面就按 ARP 缓存 → IPv4 → ICMP(ping)→ UDP/DHCP → DNS → TCP 往上叠。
+
 再往前是 **ring 3 用户态 + rc.conf 服务/事件库** —— 程序跑在 CPL=3,内核的页它碰不到,碰了就死、内核不慌
 (见 [架构文档](architecture.md)「程序跑在 ring 3」)。再往前是**多 shell**:4 条 shell 各是一条内核线程,
 `Ctrl+←/→` 在键盘中断里换焦点,一条卡在 `run HANG` 里时另一条照样能干活(见 [架构文档](architecture.md)「多 shell」)。

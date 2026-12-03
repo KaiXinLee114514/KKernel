@@ -160,6 +160,7 @@ docs/        architecture, pitfalls, shell commands, subsystem docs
 | [docs/encoding.md](docs/encoding.md) | UTF-8, fonts, pinyin input method |
 | [docs/programs.md](docs/programs.md) | user programs (SDK) and the int 0x30 API |
 | [docs/pci.md](docs/pci.md) | PCI bus enumeration |
+| [docs/net.md](docs/net.md) | networking, part 1: Intel e1000 driver + ARP |
 | [docs/usb-disk.md](docs/usb-disk.md) | USB mass storage (read-write + FAT16/FAT32 mounting) |
 | [docs/pipes.md](docs/pipes.md) | sequential pipe implementation |
 | [docs/devices.md](docs/devices.md) | the `/DEV` device layer |
