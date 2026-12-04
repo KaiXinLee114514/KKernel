@@ -20,6 +20,11 @@ then stack protocols on top, one layer at a time**. So far:
    strips tags, skips `<script>`/`<style>`, decodes HTML entities and wraps the text
    at 78 columns — the core of a lynx/links-style text browser.
 
+All network constants (PCI IDs, e1000 register offsets, protocol numbers, ports,
+windows, buffer limits) live in **`kernel/net.inc`**, a NASM header that
+`kernel/net.asm` pulls in with `%include "net.inc"`; any other assembly module in
+the same flat binary can include it too.
+
 Shell commands: `net` (NIC status), `arp` (ask the gateway for its MAC),
 `ping [a.b.c.d]`, `ip` (config + ARP cache), `dhcp` (run the DHCP client once),
 `dns <name>` (A-record lookup), `tcp <ip>[:port]` (HTTP/1.0 GET + print response),

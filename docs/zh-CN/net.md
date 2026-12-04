@@ -17,6 +17,10 @@
    剥掉标签/跳过 script/style、解 HTML 实体、按行折行排版,输出成纯文本 ——
    这就是 lynx/links 式文本浏览器的最核心部分。
 
+所有网络常量(PCI 身份、e1000 寄存器偏移、协议号、端口、窗口、缓冲上限)集中在
+**`kernel/net.inc`** —— 一个 NASM 头文件,`kernel/net.asm` 顶部 `%include "net.inc"`;
+同一个平铺二进制里的其它汇编模块想用网络常量,也只要在文件顶部 include 一次。
+
 shell 命令:`net`(网卡状态)、`arp`(问网关要 MAC)、`ping [a.b.c.d]`、
 `ip`(配置与 ARP 表)、`dhcp`(跑一遍 DHCP 客户端)、`dns <name>`(查 A 记录)、
 `tcp <ip>[:port]`(发 HTTP/1.0 GET 并打印响应)、

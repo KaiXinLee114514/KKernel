@@ -31,51 +31,11 @@
 ;  中断不用:IDT 里没有对应门;等以后要了再补。
 ; ============================================================================
 
-; ---- PCI 身份 ----
-NET_PCI_VENDOR_INTEL equ 0x8086
-NET_PCI_DEV_82540EM  equ 0x100E         ; QEMU 默认(-device e1000 就是它)
-NET_PCI_DEV_82545EM  equ 0x100F
-NET_PCI_DEV_82574L   equ 0x10D3
-
-; ---- MMIO 虚拟窗口 ----
-NET_MMIO_VIRT   equ 0xD0000000          ; 自选虚地址(内核没占这块)
-NET_MMIO_PAGES  equ 32                  ; 128 KiB = 32 × 4 KiB
-; 页表标志:P | RW | PWT | PCD(设备寄存器:可写、不缓存)
-NET_MMIO_FLAGS  equ 0x1B
-
-; ---- e1000 寄存器偏移(相对 BAR0) ----
-E1000_CTRL      equ 0x0000
-E1000_STATUS    equ 0x0008
-E1000_ICR       equ 0x00C0
-E1000_IMC       equ 0x00D8
-E1000_RCTL      equ 0x0100
-E1000_TCTL      equ 0x0400
-E1000_TIPG      equ 0x0410
-E1000_RDBAL     equ 0x2800
-E1000_RDBAH     equ 0x2804
-E1000_RDLEN     equ 0x2808
-E1000_RDH       equ 0x2810
-E1000_RDT       equ 0x2818
-E1000_TDBAL     equ 0x3800
-E1000_TDBAH     equ 0x3804
-E1000_TDLEN     equ 0x3808
-E1000_TDH       equ 0x3810
-E1000_TDT       equ 0x3818
-E1000_RAL0      equ 0x5400
-E1000_RAH0      equ 0x5404
-
-; ---- CTRL 位 ----
-E1000_CTRL_SLU  equ 0x00000040          ; Set Link Up
-
-; ---- RX/TX 描述符环 ----
-NET_RX_DESC     equ 8                   ; 8 项 × 16 字节 = 128 字节(一页够)
-NET_TX_DESC     equ 8
-NET_BUF_SIZE    equ 2048                ; 每个 RX 缓冲 2 KiB
-
-; ---- TX 描述符命令位(legacy 描述符) ----
-NET_TXD_CMD_EOP  equ 0x01               ; End Of Packet
-NET_TXD_CMD_IFCS equ 0x02               ; Insert FCS(CRC)
-NET_TXD_CMD_RS   equ 0x08               ; Report Status(置位后硬件写 DD)
+; ---------------------------------------------------------------------------
+;  网络常量都在 kernel/net.inc(PCI 身份/e1000 寄存器/协议端口/缓冲上限…)
+;  同一个平铺二进制里别的模块也能 %include "net.inc" 复用。
+; ---------------------------------------------------------------------------
+%include "net.inc"
 
 ; ---------------------------------------------------------------------------
 ;  net_init:开机时调(kmain 在 pci_scan 之后)
@@ -161,7 +121,7 @@ net_init:
 
     ; ---- 关中断(全部轮询),读 ICR 清掉挂起位 ----
     mov edx, E1000_IMC
-    mov eax, 0xFFFFFFFF
+    mov eax, NET_ICR_ALL
     call net_write
     mov edx, E1000_ICR
     call net_read
@@ -280,7 +240,7 @@ net_init:
     xor eax, eax
     call net_write
     mov edx, E1000_TIPG
-    mov eax, 0x0060200A                 ; IPGT=10 IPGR1=8 IPGR2=6
+    mov eax, NET_TIPG_VAL                ; IPGT=10 IPGR1=8 IPGR2=6
     call net_write
 
     ; ---- 开 RX/TX ----
@@ -289,11 +249,11 @@ net_init:
     ;   之前误写成 0x04028002(=BSIZE 10=512 字节缓冲),导致 >512 字节的帧
     ;   被 DMA 截断、接收缓冲后半段是旧数据/0,浏览器页面一长就渲染缺字。
     mov edx, E1000_RCTL
-    mov eax, 0x04008002
+    mov eax, NET_RCTL_VAL
     call net_write
     ; TCTL:EN | PSP(填充到 64 字节) | CT=0x10 | COLD=0x40
     mov edx, E1000_TCTL
-    mov eax, 0x0004010A
+    mov eax, NET_TCTL_VAL
     call net_write
 
     ; ---- 报到 ----
@@ -679,15 +639,7 @@ cmd_net:
 ;  M3:ARP 缓存 + IPv4 + ICMP(ping) —— 让 shell 能 ping 通 QEMU 用户网络的网关
 ;    QEMU 用户网络固定约定:网关 10.0.2.2、DNS 10.0.2.3,本机先写死 10.0.2.15
 ; ---------------------------------------------------------------------------
-NET_ETYPE_IP   equ 0x0800
-NET_ETYPE_ARP  equ 0x0806
-NET_IP_ICMP    equ 1
-NET_IP_UDP     equ 17
-NET_IP_TCP     equ 6
-
-; 以太网类型在内存里是小端:0x0800 -> word 0x0008,0x0806 -> word 0x0608
-NET_W_IP       equ 0x0008
-NET_W_ARP      equ 0x0608
+; （以太网类型/IP 协议号见 kernel/net.inc）
 
 ; ---------------------------------------------------------------------------
 ;  net_checksum:esi=数据,ecx=字节数 -> eax=16 位反码校验和(已按协议取反)
@@ -961,7 +913,7 @@ net_ip_send:
     cmp ecx, 1480
     ja .fail
     mov eax, [nis_dst]
-    cmp eax, 0xFFFFFFFF
+    cmp eax, NET_IP_BROADCAST
     jne .unicast
     ; 广播目的 IP:直接用以太网广播 MAC,不发 ARP
     mov dword [nis_mac], net_mac_broadcast
@@ -1089,7 +1041,7 @@ net_ip_handle:
     mov eax, [esi + 30]                ; 目的 IP
     cmp eax, [net_our_ip]
     je .matched
-    cmp eax, 0xFFFFFFFF                ; 广播包(DHCP 应答等)
+    cmp eax, NET_IP_BROADCAST                ; 广播包(DHCP 应答等)
     jne .out
 .matched:
     inc dword [net_ip_rx]
@@ -1477,10 +1429,7 @@ cmd_ip:
 ;    DHCP:用 UDP 67/68 走 DISCOVER/OFFER/REQUEST/ACK,拿回地址/掩码/网关/DNS
 ;    DNS :用 UDP 53 发 A 记录查询,把域名解析成 IP
 ; ---------------------------------------------------------------------------
-NET_UDP_PORT_DHCP_SERVER equ 67
-NET_UDP_PORT_DHCP_CLIENT equ 68
-NET_UDP_PORT_DNS        equ 53
-NET_UDP_DNS_LOCAL_PORT  equ 0x4B00
+; （UDP/DHCP/DNS 端口见 kernel/net.inc）
 
 ; ---------------------------------------------------------------------------
 ;  net_udp_send:esi=数据,ecx=长度,eax=源端口,ebx=目的端口,edx=目的 IP
@@ -1654,12 +1603,12 @@ dhcp_build:
     mov byte [dhcp_buf + 2], 6
     mov eax, [dhcp_xid]
     mov [dhcp_buf + 4], eax
-    mov word [dhcp_buf + 10], 0x0080      ; flags = 0x8000(要大端存储)
+    mov word [dhcp_buf + 10], NET_DHCP_FLAG_BCAST >> 8   ; flags = 0x8000(大端存储)
     mov eax, [net_mac_bytes]
     mov [dhcp_buf + 28], eax
     mov ax, [net_mac_bytes + 4]
     mov [dhcp_buf + 32], ax
-    mov eax, 0x63538263                   ; magic cookie: 63 82 53 63
+    mov eax, NET_DHCP_MAGIC               ; magic cookie: 63 82 53 63
     mov [dhcp_buf + 236], eax
     mov edi, dhcp_buf + 240
     mov al, 53
@@ -1714,7 +1663,7 @@ dhcp_send:
     mov ecx, [dhcp_len]
     mov eax, NET_UDP_PORT_DHCP_CLIENT
     mov ebx, NET_UDP_PORT_DHCP_SERVER
-    mov edx, 0xFFFFFFFF
+    mov edx, NET_IP_BROADCAST
     call net_udp_send
     mov dword [net_src_zero], 0
     mov [dhcp_ret], eax
@@ -1730,7 +1679,7 @@ cmd_dhcp:
     cmp dword [net_present], 0
     je .absent
     call pit_get_ticks
-    xor eax, 0x4B4B0000
+    xor eax, NET_DNS_ID << 16
     mov [dhcp_xid], eax
     mov dword [udp_ready], 0
     ; ---- DISCOVER ----
@@ -2113,14 +2062,7 @@ cmd_dns:
 ;    QEMU 用户网络里 10.0.2.2 是宿主机;测试用 guestfwd 把
 ;    10.0.2.100:<port> 转发到宿主机上的小脚本,不依赖外网。
 ; ===========================================================================
-TCP_WIN        equ 4096
-TCP_RX_CAP     equ 16384
-TCP_SRC_PORT   equ 0x4B00
-TCP_FLAG_FIN   equ 0x01
-TCP_FLAG_SYN   equ 0x02
-TCP_FLAG_RST   equ 0x04
-TCP_FLAG_PSH   equ 0x08
-TCP_FLAG_ACK   equ 0x10
+; （TCP 窗口/端口/标志位见 kernel/net.inc）
 
 ; ---------------------------------------------------------------------------
 ;  net_sum16:esi=数据,ecx=字节数 -> eax=折叠后的 16 位和(不取反)
@@ -2714,9 +2656,7 @@ cmd_tcp:
 ;    响应(HTTP 头 + HTML)收在 tcp_rx_buf 里,跳过头部后做标签剥离/换行/
 ;    实体解码,按 78 列折行输出。
 ; ===========================================================================
-HTTP_REQ_MAX   equ 512
-HTTP_MAX_LINKS equ 16
-HTTP_LINK_SIZE equ 96
+; （HTTP/浏览器常量见 kernel/net.inc）
 
 ; ---------------------------------------------------------------------------
 ;  http_append:esi=源字符串,edi=目标 → edi 前移(用于拼请求)
@@ -4106,7 +4046,7 @@ nis_ret          dd 0
 net_ip_id        dd 0
 net_ip_rx        dd 0
 net_icmp_rx      dd 0
-net_icmp_id      dw 0x4B4B
+net_icmp_id      dw NET_ICMP_ID
 net_icmp_reply   dd 0
 net_icmp_reply_ip dd 0
 net_icmp_reply_ttl dd 0
