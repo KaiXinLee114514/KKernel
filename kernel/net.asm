@@ -2898,12 +2898,24 @@ http_tag_eq:
     ret
 
 ; ---------------------------------------------------------------------------
+;  http_emit:al=字符 -> 按当前输出模式送到终端或页面缓冲
+;    http_out_mode=0:普通终端(term_putc)
+;    http_out_mode=1:交互式浏览器(view.asm)的页面缓冲(view_buf_put)
+; ---------------------------------------------------------------------------
+http_emit:
+    cmp dword [http_out_mode], 0
+    jne .buf
+    jmp term_putc
+.buf:
+    jmp view_buf_put
+
+; ---------------------------------------------------------------------------
 ;  http_newline:输出换行并把列清零
 ; ---------------------------------------------------------------------------
 http_newline:
     pushad
     mov al, 10
-    call term_putc
+    call http_emit
     mov dword [hr_col], 0
     mov dword [hr_space], 1
     popad
@@ -2922,7 +2934,7 @@ http_put:
     call http_newline
 .emit:
     mov al, [hp_ch]
-    call term_putc
+    call http_emit
     inc dword [hr_col]
     mov dword [hr_space], 0
     popad
@@ -3413,6 +3425,11 @@ http_link_add:
     test al, al
     jnz .cp2
     inc dword [http_link_count]
+    ; 交互式浏览(view.asm):标记链接位置,view_buf_put 据此记录 "[n]" 的行列
+    cmp dword [http_out_mode], 0
+    je .no_capture
+    mov dword [view_capture], 1
+.no_capture:
     ; 输出 "[n] "
     mov al, '['
     call http_put
@@ -3422,6 +3439,7 @@ http_link_add:
     call http_put
     mov al, ' '
     call http_put
+    mov dword [view_capture], 0
     mov dword [hla_ret], 1
     popad
     mov eax, 1
@@ -4283,6 +4301,7 @@ links_msg_colon  db ': ', 0
 links_msg_none   db 'links: no links on the last page (browse a page first)', 10, 0
 http_link_tab    times HTTP_MAX_LINKS * HTTP_LINK_SIZE db 0
 http_link_count  dd 0
+http_out_mode    dd 0                   ; 0=输出到终端 1=写 view.asm 页面缓冲
 http_link_tmp    times 128 db 0
 http_target      times 256 db 0
 http_resolved    times 256 db 0

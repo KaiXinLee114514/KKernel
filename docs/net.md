@@ -374,6 +374,47 @@ render it as text.
   name may be a `0xC0xx` pointer instead of a label sequence; not handling it shifts
   the following type/class fields.
 
+## Mechanism #11: interactive browser `view` (fullscreen / scroll / link select / back)
+
+`browse` prints a page; `view` *uses* one: full-screen redraw, arrow-key scrolling,
+Tab/left/right to move between links, Enter to open, `u` to go back, `q` to quit.
+It reuses the renderer instead of writing a new one — `http_render`'s output is
+redirected into a page buffer:
+
+- `net.asm` gains `http_out_mode`: `0` = write to the terminal (VGA/VBE console),
+  `1` = write into `view.asm`'s page buffer. A small `http_emit` layer does the
+  switch; `http_put`/`http_newline` call it, the rendering logic is untouched.
+- The page buffer is 17 pages from `pmem_alloc_pages` (16 pages = 64 KiB of text,
+  1 page = 4 KiB line-offset table), allocated once and reused. Lines are
+  NUL-terminated; the offset table records every line start.
+- Fetching reuses `http_set_url` + `http_visit` (DNS, 302s and relative links all
+  live there); only the output is redirected. After the fetch the screen is redrawn.
+- Link positions: when the renderer prints an `[n]` marker, `view_buf_put` records
+  the marker's line/column; the selected marker is repainted in bright yellow.
+  `http_last_host/port/path` rebuilds the current page URL for the status bar, the
+  back-history and relative-link resolution.
+- History: four 256-byte URL slots; Enter pushes the current URL, `u` pops it and
+  refetches. Relative links are still resolved by `http_resolve` against the
+  **current** page.
+
+```
+(* w *) > view 10.0.2.100 8080
+  (full screen: title/body/numbered links; the bottom two rows are status + keys)
+  [1/13] link 1/3 http://10.0.2.100:8080/
+  up/down scroll  Tab/left/right link  Enter open  1-9 link  u back  space PgUp/PgDn  r reload  q quit
+(* w *) >      <- press q: screen is cleared and the shell prompt returns
+```
+
+Keys: `up/down` (or `j/k`) scroll, `Tab`/`left`/`right` select a link, `1`-`9`
+select directly, `Enter` opens, `u`/`Backspace` goes back, `space`/`PgDn`/`PgUp`/`b`
+page, `Home`/`End` (or `g`/`G`) jump to the ends, `r` reloads, `q`/`ESC` quits.
+
+Two bugs fixed along the way: (1) `view_finish` must always NUL-terminate the last
+line — otherwise stale bytes from the previous page leak out after empty lines
+(a page-3 render grew a phantom `nel` line); (2) in VBE graphics mode the reverse
+attribute `0x70` is mapped to plain grey by `fb_color_of` (it reads the high
+nibble), so the highlight uses bright yellow `0x0E` instead.
+
 ## Testing
 
 ```bash
@@ -391,8 +432,11 @@ required when the host can resolve; offline environments may get `no reply`),
 inline `<tag>` text / list and `[image]` / no `<script>` content / connection closed),
 then M7: the page renders `[1] Page Two` / `[2] Page Three` / `[3] Absolute Page Four`,
 `links` lists all three (root-relative / relative / absolute), `follow 1/2/3` opens
-each of them, and `browse 10.0.2.100 8080/redir` follows the 302 to `/page2`
-— 32 assertions in total.
+each of them, and `browse 10.0.2.100 8080/redir` follows the 302 to `/page2`; finally the
+interactive browser `view 10.0.2.100 8080` (full-screen render + status bar with
+URL/link count, `right` selects the next link, `Tab` wraps to the last one, `Enter`
+opens the absolute page4 link, `u` returns to the root page, `q` clears the screen
+and returns to the shell) — 38 assertions in total.
 
 - **ARP only resolves the next hop, not the final destination**: for an off-subnet
   address, ARPing the final destination gets no reply and the frame is never sent
@@ -430,6 +474,11 @@ each of them, and `browse 10.0.2.100 8080/redir` follows the 302 to `/page2`
   no cookies, no forms, no CSS layout, no image decoding and no HTTPS (TLS is a
   separate large project); its job is to prove the TCP/IP stack can carry a real
   application.
+- `view` is a home-grown **interactive** browser: full-screen redraw + scrolling +
+  link select/open/back, but still no real `curses`/termcap library, no forward
+  history, no forms, no table alignment, and its link highlight only works with the
+  8x16 ASCII font. It proves interactive browsing, while porting a more complete
+  lynx/links (w3m's dump path + a mini curses) remains future work.
 
 ## Next
 
@@ -447,6 +496,8 @@ bone remains:
    (M6 done, see Mechanism #9 above);
 8. ~~link collection + `links`/`follow` + HTTP 302 redirects~~ (M7 done, see
    Mechanism #10 above);
-9. further improvements: TCP retransmission/timeout/sliding window, DNS cache,
-   browser history/back navigation, GET/POST forms, then evaluate porting/implementing
-   more of a real browser (part of lynx/links).
+9. ~~interactive browser `view`: fullscreen/scroll/link select/open/back/quit~~
+   (M8 done, see Mechanism #11 above);
+10. further improvements: TCP retransmission/timeout/sliding window, DNS cache,
+   forward history, table alignment, GET/POST forms, then evaluate porting a more
+   complete browser (part of lynx/links, or w3m's rendering core).

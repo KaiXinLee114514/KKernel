@@ -55,6 +55,7 @@ tcp <ip>[:port] open a TCP connection (default port 80), send GET / HTTP/1.0, pr
 browse <host|ip>[:port][/path]  fetch a web page and render it with the text-browser core: strip tags, skip script/style, decode entities, wrap at 78 columns (e.g. browse 10.0.2.100 8080)
 links         list the links collected from the last rendered page (numbered, for use with follow)
 follow <n>    open link #n from the last rendered page (absolute/root-relative/relative href)
+view <url>    full-screen interactive browser: arrows scroll, Tab/left/right pick a link, Enter opens, u goes back, q quits (e.g. view 10.0.2.100 8080)
 date [fmt]    read the CMOS clock: bare date prints date + time + weekday; add ymd / mdy / dmy / time
               to change the format
 style [name]  change the prompt style: kao (kaomoji (・ω・), errors become (；ω；), default) /

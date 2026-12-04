@@ -308,6 +308,42 @@ browse: done (connection closed)
 顺带给 `http_tag_buf` 扩到 96 字节:长 URL 的 `<a href="http://host:port/path">`
 如果只存 30 字节,链接会被截断(踩过:`follow 3` 只发出 `GET /`)。
 
+## 机制 #11:交互式浏览器 `view`(全屏/滚动/选链接/返回)
+
+`browse` 是"把网页打印出来",`view` 才是"用浏览器看网页":全屏重画、方向键滚动、
+Tab/左右键在链接之间跳、回车打开、`u` 后退、`q` 退出。实现上它没有新写一个渲染器,
+而是把 `http_render` 的输出接进了页面缓冲:
+
+- 给 `net.asm` 加了 `http_out_mode`:`0` 输出到终端(VGA/VBE 控制台),
+  `1` 输出到 `view.asm` 的页面缓冲 —— 用 `http_emit` 这一层转接,`http_put`
+  和 `http_newline` 都改走它,渲染逻辑一行没动;
+- 页面缓冲用 `pmem_alloc_pages` 分配 17 页(16 页 = 64 KiB 文本,1 页 = 4 KiB
+  行偏移表),一次分配长期复用;每行以 NUL 结尾,行偏移表记录每行起点;
+- 抓页面直接复用 `http_set_url` + `http_visit`(DNS、302、相对链接全都在里面),
+  只是把渲染输出改到缓冲;抓完再整屏画出来;
+- 链接位置:渲染到 `<a>` 的 `[n]` 标记时,`view_buf_put` 顺便记下这个标记的
+  行/列,画屏时把选中的那个标记用亮黄色重印一遍(选中态);`http_last_host/port/path`
+  用来拼回当前页 URL,发给状态栏,也作为返回历史和相对链接的基准;
+- 历史:4 个 256 字节的 URL 槽,`Enter` 打开链接前把当前 URL 压栈,`u` 弹栈后
+  重新抓取;相对链接仍然走 `http_resolve`,以**当前页**为基准补全。
+
+```
+(* w *) > view 10.0.2.100 8080
+  (整屏:标题/正文/链接标号;底部两行是状态栏和按键提示)
+  [1/13] link 1/3 http://10.0.2.100:8080/
+  up/down scroll  Tab/left/right link  Enter open  1-9 link  u back  space PgUp/PgDn  r reload  q quit
+(* w *) >      ← 按 q 退出,清屏回到 shell
+```
+
+按键:`up/down`(或 `j/k`)滚动、`Tab`/`left`/`right` 选链接、`1`-`9` 直接选、
+`Enter` 打开、`u`/`Backspace` 返回、`space`/`PgDn`/`PgUp`/`b` 翻页、
+`Home`/`End`(或 `g`/`G`)首尾、`r` 重载、`q`/`ESC` 退出。
+
+顺手修的两个坑:① `view_finish` 必须给最后一行补 NUL —— 否则缓冲区里上一页的
+旧字节会从空行后面"漏"出来(踩过:页面 3 多出一行 `nel`);② VBE 图形模式下
+反白属性 `0x70` 会被 `fb_color_of` 当成普通灰(它取高半字节),高亮改成亮黄
+`0x0E` 才看得见。
+
 ## 真实外网验证
 
 不用 `guestfwd`,直接 `-nic user,model=e1000`(QEMU 用户网络 NAT)也能真的上网:
@@ -377,8 +413,10 @@ make test-net
 列表与 `[image]` / `<script>` 内容不出现 / `browse: done (connection closed)`),
 再验证 M7:渲染出 `[1] Page Two` / `[2] Page Three` / `[3] Absolute Page Four`,
 `links` 列出三种链接,`follow 1/2/3` 分别打开根相对 / 相对 / 绝对链接,
-`browse 10.0.2.100 8080/redir` 跟随 302 到 `/page2` 并渲染出正文,
-共 32 项。
+`browse 10.0.2.100 8080/redir` 跟随 302 到 `/page2` 并渲染出正文;
+最后跑交互式浏览器 `view 10.0.2.100 8080`(全屏渲染 + 状态栏 URL/链接计数、
+`right` 选中下一个链接、`Tab` 循环到最后一个、`Enter` 打开绝对链接 page4、
+`u` 返回根页面、`q` 退出后清屏回到 shell),共 38 项。
 
 - **ARP 只能解析"下一跳",不能解析最终目的 IP**:发送给外网地址时,如果直接对
   目的 IP 发 ARP 请求,没人会应答,帧根本发不出去(症状:网关 `10.0.2.2`、guestfwd
@@ -407,6 +445,10 @@ make test-net
 - `browse` 只是"文本浏览器内核":支持 HTTP/1.0 + 单页渲染 + 链接收集/`follow` +
   302 重定向,但没有历史回退、代理/认证、Cookie、表单、CSS 布局、图片解码,
   也不支持 HTTPS(TLS 是另一个大坑);它的定位是证明"TCP/IP 栈能撑起真实应用"。
+- `view` 是自研的**交互式**浏览器:全屏重画 + 滚动 + 链接选中/打开/后退,
+  但仍然没有真 `curses`/termcap 库、没有表单/历史前进、没有表格对齐、只认
+  8×16 ASCII 字体画链接高亮;它证明"能交互地浏览网页",而完整的 lynx/links
+  移植(w3m 的 dump 路径 + 迷你 curses)留作后续。
 
 ## 下一步
 
@@ -420,5 +462,7 @@ make test-net
 6. ~~TCP 客户端:握手/收发/关闭 + `tcp` 命令~~(M5 已完成,重传/窗口留给后续);
 7. ~~文本浏览器:HTTP 请求 + HTML→文本渲染 + `browse` 命令~~(M6 已完成,见上文机制 #9);
 8. ~~链接收集 + `links`/`follow` + HTTP 302 重定向~~(M7 已完成,见上文机制 #10);
-9. 之后的增强方向:TCP 重传/超时/滑动窗口、DNS 缓存、浏览器历史回退、
-   表单 GET/POST,再评估把更完整的浏览器(lynx/links 的一部分)移植/实现进来。
+9. ~~交互式浏览器 `view`:全屏/滚动/选链接/打开/返回/退出~~(M8 已完成,见上文机制 #11);
+10. 之后的增强方向:TCP 重传/超时/滑动窗口、DNS 缓存、浏览器前进历史、
+   表格对齐/表单 GET/POST,再评估把更完整的浏览器(lynx/links 的一部分,
+   或 w3m 的渲染核心)移植进来。

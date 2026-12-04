@@ -1383,6 +1383,39 @@ def main() -> int:
             results.append(("browse:跟随 302 重定向(Location: /page2)",
                             has("browse: redirect -> /page2") and has("This is page two."),
                             "browse: redirect -> /page2 / This is page two."))
+
+            # ---- M8:交互式浏览器 view(全屏、选链接、打开、返回、退出)----
+            net_run("view 10.0.2.100 8080", 12.0)
+            results.append(("view:全屏渲染页面 + 状态栏(URL / 链接计数)",
+                            wait_has("http://10.0.2.100:8080/") and has("link 1/3"),
+                            "[1/13] link 1/3 http://10.0.2.100:8080/"))
+            mon.sendkey("right")
+            time.sleep(0.6)
+            rescan()
+            results.append(("view:→ 选中下一个链接(状态栏计数变化)",
+                            has("link 2/3"), "link 2/3"))
+            mon.sendkey("tab")
+            time.sleep(0.6)
+            rescan()
+            results.append(("view:Tab 循环到最后一个链接", has("link 3/3"), "link 3/3"))
+            mon.sendkey("ret")
+            time.sleep(8.0)
+            rescan()
+            results.append(("view:Enter 打开选中链接(绝对链接 page4)",
+                            wait_has("Page Four") and has("Absolute link works."),
+                            "Page Four / Absolute link works."))
+            mon.sendkey("u")
+            time.sleep(8.0)
+            rescan()
+            results.append(("view:u 返回上一页(回到根页面)",
+                            wait_has("Welcome to KKernel") and has("link 1/3"),
+                            "Welcome to KKernel / link 1/3"))
+            mon.sendkey("q")
+            time.sleep(2.0)
+            net_run("net", 2.0)
+            results.append(("view:q 退出后清屏并回到 shell(net 命令仍可用)",
+                            has("net: e1000 at 0:3.0") and not has("up/down scroll"),
+                            "net: e1000 at 0:3.0(且全屏界面已消失)"))
             return report(results)
 
         if k64_mode:
