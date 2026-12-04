@@ -194,4 +194,13 @@ TCP_FLAG_URG      equ 0x20
 HTTP_REQ_MAX     equ 512                 ; HTTP 请求串上限
 HTTP_MAX_LINKS   equ 16                  ; 渲染时收集的链接数上限(<a href>)
 HTTP_LINK_SIZE   equ 96                  ; 每条链接(含相对路径)的存储长度
+HTTP_INPUT_NAME_MAX equ 24               ; <input name=> 的最大长度(含结尾 0)
+HTTP_INPUT_VAL_MAX  equ 48               ; <input value=> 的最大长度(含结尾 0)
+HTTP_FORM_ACTION_MAX equ 192             ; <form action=> 的最大长度(含结尾 0)
+HTTP_SUBMIT_URL_MAX equ 512              ; 拼好的提交 URL 上限
+
+; 渲染器给每个可见标记记一个种类(view.asm 用它决定 Enter 干什么)
+HTTP_MARKER_LINK   equ 0
+HTTP_MARKER_INPUT  equ 1
+HTTP_MARKER_SUBMIT equ 2
 HTTP_MSG_REDIRECT equ 302                ; 3xx 重定向(本栈跟 301/302/303/307 里的 302)

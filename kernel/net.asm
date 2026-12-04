@@ -3129,6 +3129,112 @@ http_tag_handle:
     call term_print
     jmp .out
 .no_img:
+    ; ---- <form action=...>:记下提交地址(只支持 GET)----
+    mov esi, hr_tag_buf
+    mov edi, http_t_form
+    call http_tag_eq
+    test eax, eax
+    jz .no_form
+    cmp dword [hr_tag_end], 0
+    jne .out
+    mov esi, hr_tag_buf
+    mov edi, http_t_action
+    call http_attr
+    test eax, eax
+    jz .out
+    mov esi, eax
+    mov edi, http_form_action
+    mov ecx, HTTP_FORM_ACTION_MAX
+    call http_copy_tok
+    mov dword [http_form_action_len], 1
+    jmp .out
+.no_form:
+    ; ---- <input ...>:文本框→可输入标记;提交按钮→提交标记 ----
+    mov esi, hr_tag_buf
+    mov edi, http_t_input
+    call http_tag_eq
+    test eax, eax
+    jz .no_input
+    cmp dword [hr_tag_end], 0
+    jne .out
+    mov dword [hi_type], 0
+    mov esi, hr_tag_buf
+    mov edi, http_t_type
+    call http_attr
+    mov [hi_type], eax
+    mov esi, hr_tag_buf
+    mov edi, http_t_name
+    call http_attr
+    mov [hi_name], eax
+    mov esi, hr_tag_buf
+    mov edi, http_t_value
+    call http_attr
+    mov [hi_val], eax
+    ; type:默认 text;submit/button/reset/image → 提交按钮;hidden/checkbox/radio 先不管
+    mov esi, [hi_type]
+    test esi, esi
+    jz .inp_text
+    mov edi, http_t_hidden
+    call http_tag_eq
+    test eax, eax
+    jnz .out
+    mov esi, [hi_type]
+    mov edi, http_t_checkbox
+    call http_tag_eq
+    test eax, eax
+    jnz .out
+    mov esi, [hi_type]
+    mov edi, http_t_radio
+    call http_tag_eq
+    test eax, eax
+    jnz .out
+    mov esi, [hi_type]
+    mov edi, http_t_submit
+    call http_tag_eq
+    test eax, eax
+    jnz .inp_submit
+    mov esi, [hi_type]
+    mov edi, http_t_button
+    call http_tag_eq
+    test eax, eax
+    jnz .inp_submit
+    mov esi, [hi_type]
+    mov edi, http_t_reset
+    call http_tag_eq
+    test eax, eax
+    jnz .inp_submit
+    mov esi, [hi_type]
+    mov edi, http_t_image
+    call http_tag_eq
+    test eax, eax
+    jnz .inp_submit
+.inp_text:
+    mov eax, HTTP_MARKER_INPUT
+    mov esi, [hi_name]
+    mov edi, [hi_val]
+    call http_marker_add
+    jmp .out
+.inp_submit:
+    mov eax, HTTP_MARKER_SUBMIT
+    mov esi, [hi_name]
+    mov edi, [hi_val]
+    call http_marker_add
+    jmp .out
+.no_input:
+    ; ---- <button>提交按钮 ----
+    mov esi, hr_tag_buf
+    mov edi, http_t_button
+    call http_tag_eq
+    test eax, eax
+    jz .try_a
+    cmp dword [hr_tag_end], 0
+    jne .out
+    mov eax, HTTP_MARKER_SUBMIT
+    xor esi, esi
+    xor edi, edi
+    call http_marker_add
+    jmp .out
+.try_a:
     ; <a href=...> → 收集链接并显示 [n]
     mov esi, hr_tag_buf
     mov edi, http_t_a
@@ -3166,12 +3272,12 @@ http_tag_handle:
     call http_tag_eq
     test eax, eax
     jnz .block
-    ; h2..h6:标签名以 'h' + 数字开头
+    ; h1..h6:标签名以 'h' + 数字开头
     mov esi, hr_tag_buf
     cmp byte [esi], 'h'
     jne .out
     mov al, [esi + 1]
-    cmp al, '2'
+    cmp al, '1'
     jb .out
     cmp al, '6'
     ja .out
@@ -3199,6 +3305,12 @@ http_render:
     mov dword [hr_tag_end], 0
     mov dword [hr_tag_len], 0
     mov dword [http_link_count], 0
+    mov edi, http_link_kind
+    xor eax, eax
+    mov ecx, HTTP_MAX_LINKS / 4
+    rep stosd
+    mov dword [http_form_action_len], 0
+    mov byte [http_form_action], 0
     xor ebx, ebx
 .loop:
     cmp ebx, [hr_len]
@@ -3424,6 +3536,8 @@ http_link_add:
     stosb
     test al, al
     jnz .cp2
+    mov eax, [http_link_count]
+    mov byte [http_link_kind + eax], HTTP_MARKER_LINK
     inc dword [http_link_count]
     ; 交互式浏览(view.asm):标记链接位置,view_buf_put 据此记录 "[n]" 的行列
     cmp dword [http_out_mode], 0
@@ -3985,6 +4099,314 @@ cmd_follow:
     ret
 
 
+
+; ===========================================================================
+;  M9:表单输入框 / 提交按钮
+; ===========================================================================
+
+; ---------------------------------------------------------------------------
+;  http_copy_tok:esi=源,edi=目标,ecx=目标缓冲上限(含结尾 0)
+;    拷贝到空白/引号/'>'/0 为止,末尾写 0;edi 停在结尾 0 处
+; ---------------------------------------------------------------------------
+http_copy_tok:
+    test ecx, ecx
+    jz .done
+    dec ecx
+.cp:
+    test ecx, ecx
+    jz .done
+    mov al, [esi]
+    test al, al
+    jz .done
+    cmp al, ' '
+    je .done
+    cmp al, '"'
+    je .done
+    cmp al, 39
+    je .done
+    cmp al, '>'
+    je .done
+    mov [edi], al
+    inc edi
+    inc esi
+    dec ecx
+    jmp .cp
+.done:
+    mov byte [edi], 0
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_attr:esi=标签内容,edi=属性名(小写 ASCII,0 结尾)
+;    → eax=属性值起点(指向标签缓冲内)/0=没有该属性
+;    只认前面是空格或标签起点的 name=value / name='value' / name="value"
+; ---------------------------------------------------------------------------
+http_attr:
+    pushad
+    mov [ha_tag], esi
+    mov [ha_name], edi
+    mov dword [ha_ret], 0
+    mov esi, [ha_tag]
+.news:
+    mov al, [esi]
+    test al, al
+    jz .out
+    ; token 起点判断:第一个字符,或前一个字符是空格/引号
+    cmp esi, [ha_tag]
+    je .try
+    mov dl, [esi - 1]
+    cmp dl, ' '
+    je .try
+    cmp dl, '"'
+    je .try
+    cmp dl, 39
+    je .try
+    jmp .adv
+.try:
+    mov edi, [ha_name]
+    mov edx, esi
+.cmp:
+    mov al, [edi]
+    test al, al
+    jz .cmp_ok
+    mov cl, [edx]
+    cmp cl, al
+    jne .adv
+    inc edi
+    inc edx
+    jmp .cmp
+.cmp_ok:
+    cmp byte [edx], '='
+    jne .adv
+    inc edx
+    mov al, [edx]
+    cmp al, '"'
+    je .skip_q
+    cmp al, 39
+    jne .set
+.skip_q:
+    inc edx
+.set:
+    mov [ha_ret], edx
+    jmp .out
+.adv:
+    inc esi
+    jmp .news
+.out:
+    popad
+    mov eax, [ha_ret]
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_marker_add:eax=种类(HTTP_MARKER_*),esi=name 指针/0,edi=value 指针/0
+;    登记标记(输入框额外拷 name/value),输出 "[n] "(走 http_put,兼容 view)
+; ---------------------------------------------------------------------------
+http_marker_add:
+    pushad
+    mov [hma_kind], eax
+    mov [hma_name], esi
+    mov [hma_val], edi
+    mov ebx, [http_link_count]
+    cmp ebx, HTTP_MAX_LINKS
+    jae .out
+    mov al, [hma_kind]
+    mov [http_link_kind + ebx], al
+    ; 输入框/提交按钮才需要 name/value
+    cmp eax, HTTP_MARKER_INPUT
+    je .fields
+    cmp eax, HTTP_MARKER_SUBMIT
+    je .fields
+    jmp .emit
+.fields:
+    ; name
+    mov eax, ebx
+    imul eax, HTTP_INPUT_NAME_MAX
+    mov edi, http_input_name
+    add edi, eax
+    mov esi, [hma_name]
+    test esi, esi
+    jz .no_name
+    mov ecx, HTTP_INPUT_NAME_MAX
+    call http_copy_tok
+.no_name:
+    ; value
+    mov eax, ebx
+    imul eax, HTTP_INPUT_VAL_MAX
+    mov edi, http_input_val
+    add edi, eax
+    mov esi, [hma_val]
+    test esi, esi
+    jz .no_val
+    mov ecx, HTTP_INPUT_VAL_MAX
+    call http_copy_tok
+.no_val:
+.emit:
+    inc dword [http_link_count]
+    cmp dword [http_out_mode], 0
+    je .nocap
+    mov dword [view_capture], 1
+.nocap:
+    mov al, '['
+    call http_put
+    mov eax, [http_link_count]
+    call http_put_dec
+    mov al, ']'
+    call http_put
+    mov al, ' '
+    call http_put
+    mov dword [view_capture], 0
+.out:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_urlenc:esi=源串(0 结尾),edi=目标 → 逐字节 URL 编码,edi 前移到结尾
+;    空格→'+';字母数字与 -._~ 直传;其余 %XX
+; ---------------------------------------------------------------------------
+http_urlenc:
+    mov [hue_src], esi
+    mov [hue_dst], edi
+    mov esi, [hue_src]
+    mov edi, [hue_dst]
+.loop:
+    movzx eax, byte [esi]
+    test eax, eax
+    jz .done
+    inc esi
+    mov [hue_ch], eax
+    cmp al, ' '
+    je .space
+    cmp al, '0'
+    jb .pct
+    cmp al, '9'
+    jbe .keep
+    cmp al, 'A'
+    jb .chk2
+    cmp al, 'Z'
+    jbe .keep
+    cmp al, 'a'
+    jb .chk2
+    cmp al, 'z'
+    jbe .keep
+.chk2:
+    cmp al, '-'
+    je .keep
+    cmp al, '.'
+    je .keep
+    cmp al, '_'
+    je .keep
+    cmp al, '~'
+    je .keep
+.pct:
+    mov al, '%'
+    stosb
+    mov eax, [hue_ch]
+    mov ebx, eax
+    shr eax, 4
+    mov al, [http_hex + eax]
+    stosb
+    mov eax, ebx
+    and eax, 0x0F
+    mov al, [http_hex + eax]
+    stosb
+    jmp .loop
+.space:
+    mov al, '+'
+    stosb
+    jmp .loop
+.keep:
+    mov eax, [hue_ch]
+    stosb
+    jmp .loop
+.done:
+    mov [http_urlenc_out], edi
+    ret
+
+; ---------------------------------------------------------------------------
+;  http_form_submit:用当前页面里记下的表单拼提交 URL(GET)
+;    → eax=URL 长度(0=失败);URL 在 http_submit_url
+; ---------------------------------------------------------------------------
+http_form_submit:
+    pushad
+    mov dword [http_submit_len], 0
+    ; 1) 解析 action:没有就退回当前路径
+    mov esi, http_form_action
+    cmp dword [http_form_action_len], 0
+    jne .have
+    mov esi, http_last_path
+.have:
+    mov edi, http_submit_url
+    call http_resolve
+    test eax, eax
+    jz .fail
+    ; 2) 找到 URL 结尾
+    mov edi, http_submit_url
+.sl:
+    cmp byte [edi], 0
+    je .end
+    inc edi
+    jmp .sl
+.end:
+    mov dword [hfs_any], 0
+    xor ebx, ebx
+.fields:
+    cmp ebx, [http_link_count]
+    jae .finish
+    cmp byte [http_link_kind + ebx], HTTP_MARKER_INPUT
+    jne .next
+    mov eax, ebx
+    imul eax, HTTP_INPUT_NAME_MAX
+    mov esi, http_input_name
+    add esi, eax
+    cmp byte [esi], 0
+    je .next
+    ; 分隔符
+    cmp dword [hfs_any], 0
+    jne .amp
+    mov al, '?'
+    stosb
+    jmp .name
+.amp:
+    mov al, '&'
+    stosb
+.name:
+    mov dword [hfs_any], 1
+    ; 字段名(直接拷)
+.cn:
+    lodsb
+    test al, al
+    jz .cn_done
+    stosb
+    jmp .cn
+.cn_done:
+    mov al, '='
+    stosb
+    ; 字段值(编码)
+    mov eax, ebx
+    imul eax, HTTP_INPUT_VAL_MAX
+    mov esi, http_input_val
+    add esi, eax
+    call http_urlenc
+    mov edi, [http_urlenc_out]
+.next:
+    inc ebx
+    jmp .fields
+.finish:
+    mov byte [edi], 0
+    mov eax, edi
+    mov ecx, http_submit_url
+    sub eax, ecx
+    mov [http_submit_len], eax
+    popad
+    mov eax, [http_submit_len]
+    ret
+.fail:
+    popad
+    xor eax, eax
+    ret
+
+; ===========================================================================
+;  数据
+; ===========================================================================
 ;  数据
 ; ---------------------------------------------------------------------------
 
@@ -4319,3 +4741,42 @@ hrs_ret          dd 0
 hsu_ret          dd 0
 hs_src           dd 0
 hs_dst           dd 0
+
+
+; ---- M9:表单(输入框/提交按钮)用到的数据 ----
+http_link_kind   times HTTP_MAX_LINKS db 0
+http_input_name  times HTTP_MAX_LINKS * HTTP_INPUT_NAME_MAX db 0
+http_input_val   times HTTP_MAX_LINKS * HTTP_INPUT_VAL_MAX db 0
+http_form_action times HTTP_FORM_ACTION_MAX db 0
+http_form_action_len dd 0
+http_submit_url  times HTTP_SUBMIT_URL_MAX db 0
+http_submit_len  dd 0
+http_urlenc_out  dd 0
+hue_src          dd 0
+hue_dst          dd 0
+hue_ch           dd 0
+hfs_any          dd 0
+ha_tag           dd 0
+ha_name          dd 0
+ha_ret           dd 0
+hma_kind         dd 0
+hma_name         dd 0
+hma_val          dd 0
+hi_type          dd 0
+hi_name          dd 0
+hi_val           dd 0
+http_hex         db '0123456789ABCDEF', 0
+http_msg_form_none db 'view: form has no action URL', 10, 0
+http_t_form      db 'form', 0
+http_t_input     db 'input', 0
+http_t_button    db 'button', 0
+http_t_type      db 'type', 0
+http_t_name      db 'name', 0
+http_t_value     db 'value', 0
+http_t_action    db 'action', 0
+http_t_hidden    db 'hidden', 0
+http_t_submit    db 'submit', 0
+http_t_reset     db 'reset', 0
+http_t_image     db 'image', 0
+http_t_checkbox  db 'checkbox', 0
+http_t_radio     db 'radio', 0

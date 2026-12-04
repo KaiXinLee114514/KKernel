@@ -415,6 +415,63 @@ line — otherwise stale bytes from the previous page leak out after empty lines
 attribute `0x70` is mapped to plain grey by `fb_color_of` (it reads the high
 nibble), so the highlight uses bright yellow `0x0E` instead.
 
+## Mechanism #12: form input boxes + GET submission
+
+`view` understands `<form>` / `<input>` / `<button>` (GET only):
+
+- Every rendered marker gets a kind (`http_link_kind`: link / input / submit).
+  `<input type="text" name="q" value="...">` prints an `[n]` marker and stores
+  name/value in `http_input_name` / `http_input_val` (bounded lengths);
+  `<input type="submit">` and `<button>` print submit markers; `hidden`,
+  `checkbox` and `radio` are skipped for now.
+- `<form action=...>` stores the action in `http_form_action`; without an action
+  the current path is used.
+- On submit, `http_form_submit` resolves the action into an absolute URL with
+  `http_resolve`, appends `?name=urlencode(value)&...` (space → `+`, unreserved
+  bytes as-is, everything else `%XX`) into `http_submit_url`, and `view_load`
+  opens it.
+- Enter dispatches on the marker kind: link → open, input → edit, submit → submit.
+
+```
+(* w *) > view 10.0.2.100 8080/search
+  Search
+  [1] [2]
+  [1/2] link 1/2 input q http://10.0.2.100:8080/search
+(* w *) >      <- Enter edits the input, type kkernel and press Enter
+  [1/4] http://10.0.2.100:8080/search?q=kkernel
+  Results for kkernel
+```
+
+## Mechanism #13: input-line editing (cursor + pinyin IME)
+
+The input field is now a real line editor:
+
+- A 64-byte edit buffer with a cursor position; left/right move the cursor,
+  Home/End jump to the ends, Delete removes the character under the cursor and
+  Backspace the one before it. Insert/delete operate on whole UTF-8 characters
+  (Backspace skips `0x80~0xBF` continuation bytes, so CJK characters never get
+  cut in half).
+- The cursor is drawn as an underscore character on the edit line (no reliance
+  on a hardware text cursor in VBE mode).
+- The IME reuses the kernel's own `kernel/ime.asm` (the same pinyin engine the
+  shell uses): a lone Shift toggles Chinese mode, pinyin letters are collected
+  (`zhong`), space/Enter opens the candidate page, `1`-`9` pick, `,/.` page and
+  Esc cancels. The chosen character is inserted at the cursor; the pinyin echo
+  is shown on the status line.
+- Enter submits: with no pinyin typed, Enter submits the form even while the IME
+  is on. The value is URL-encoded as UTF-8 bytes (`中` → `%E4%B8%AD`).
+
+```
+(* w *) > view 10.0.2.100 8080/search   <- Enter, Shift, type zhong
+  input> _  拼音: zhong
+  1.中 2.种 3.重 ... 1-9 pick  space pick first ,/. page 1/2 Esc cancel
+  <- press 1
+  input> 中_
+  <- press Enter
+  [1/4] http://10.0.2.100:8080/search?q=%E4%B8%AD
+  Results for 中
+```
+
 ## Testing
 
 ```bash
@@ -436,7 +493,16 @@ each of them, and `browse 10.0.2.100 8080/redir` follows the 302 to `/page2`; fi
 interactive browser `view 10.0.2.100 8080` (full-screen render + status bar with
 URL/link count, `right` selects the next link, `Tab` wraps to the last one, `Enter`
 opens the absolute page4 link, `u` returns to the root page, `q` clears the screen
-and returns to the shell) — 38 assertions in total.
+and returns to the shell).
+
+Then M9/M10: `view 10.0.2.100 8080/search` opens the form page (asserting
+`Search` / `[1]` / `[2]`), Enter enters the input (edit line `input>`), typing
+`kkernel`, two left arrows and an inserted `X`, Enter submits (result page
+`Results for kkXernel`), `u` returns to the form, Shift switches to Chinese,
+`zhong` shows the pinyin echo, space opens the candidate page (the `pick` hint is
+visible), `1` picks the character (pinyin echo disappears), Enter submits (the
+status-bar URL contains `q=%E4%B8%AD` and the result page renders) and `q` quits
+back to a working shell `net` command. 48 assertions in total.
 
 - **ARP only resolves the next hop, not the final destination**: for an off-subnet
   address, ARPing the final destination gets no reply and the frame is never sent
@@ -475,10 +541,12 @@ and returns to the shell) — 38 assertions in total.
   separate large project); its job is to prove the TCP/IP stack can carry a real
   application.
 - `view` is a home-grown **interactive** browser: full-screen redraw + scrolling +
-  link select/open/back, but still no real `curses`/termcap library, no forward
-  history, no forms, no table alignment, and its link highlight only works with the
-  8x16 ASCII font. It proves interactive browsing, while porting a more complete
-  lynx/links (w3m's dump path + a mini curses) remains future work.
+  link select/open/back, plus form input boxes (GET submission) and line editing with
+  a pinyin IME; but still no real `curses`/termcap library, no forward history, no
+  table alignment, GET-only forms (no POST/checkboxes/file uploads) and its link
+  highlight only works with the 8x16 ASCII font. It proves interactive browsing and
+  form filling works, while porting a more complete lynx/links (w3m's dump path + a
+  mini curses) remains future work.
 
 ## Next
 
@@ -498,6 +566,9 @@ bone remains:
    Mechanism #10 above);
 9. ~~interactive browser `view`: fullscreen/scroll/link select/open/back/quit~~
    (M8 done, see Mechanism #11 above);
-10. further improvements: TCP retransmission/timeout/sliding window, DNS cache,
-   forward history, table alignment, GET/POST forms, then evaluate porting a more
-   complete browser (part of lynx/links, or w3m's rendering core).
+10. ~~form input boxes + GET submission~~ (M9 done, see Mechanism #12 above);
+11. ~~input-line cursor editing + pinyin IME~~ (M10 done, see Mechanism #13 above);
+12. further improvements: HTTPS/TLS (a prerequisite for real sites like Bing), TCP
+   retransmission/timeout/sliding window, DNS cache, forward history, POST forms,
+   table alignment, then evaluate porting a more complete browser (part of
+   lynx/links, or w3m's rendering core).

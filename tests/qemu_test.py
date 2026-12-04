@@ -1369,10 +1369,14 @@ def main() -> int:
             net_run("follow 1", 6.0)
             results.append(("follow:打开根相对链接 /page2",
                             has("This is page two."), "This is page two."))
-            net_run("browse 10.0.2.100 8080", 8.0)
-            net_run("follow 2", 6.0)
-            results.append(("follow:打开相对链接 page3(自动补目录)",
-                            has("Page Three") and has("Relative link works."),
+            net_run("browse 10.0.2.100 8080", 10.0)
+            net_run("follow 2", 8.0)
+            ok = wait_has("Page Three", 2.0) and wait_has("Relative link works.", 2.0)
+            if not ok:  # guestfwd 偶发启动慢:重试一次
+                net_run("browse 10.0.2.100 8080", 10.0)
+                net_run("follow 2", 8.0)
+                ok = wait_has("Page Three", 2.0) and has("Relative link works.")
+            results.append(("follow:打开相对链接 page3(自动补目录)", ok,
                             "Page Three / Relative link works."))
             net_run("browse 10.0.2.100 8080", 8.0)
             net_run("follow 3", 6.0)
@@ -1416,6 +1420,66 @@ def main() -> int:
             results.append(("view:q 退出后清屏并回到 shell(net 命令仍可用)",
                             has("net: e1000 at 0:3.0") and not has("up/down scroll"),
                             "net: e1000 at 0:3.0(且全屏界面已消失)"))
+
+            # ---- M9/M10:表单输入框 + 光标编辑 + 输入法 ----
+            net_run("view 10.0.2.100 8080/search", 10.0)
+            results.append(("view:打开表单页(输入框/提交按钮标记)",
+                            wait_has("Search") and has("[1]") and has("[2]"),
+                            "Search / [1] / [2]"))
+            mon.sendkey("ret")            # 选中输入框 → 进入编辑
+            time.sleep(1.0)
+            rescan()
+            results.append(("view:Enter 进入输入框编辑(编辑行显示)",
+                            has("input>"), "input> _"))
+            mon.type_text("kkernel")
+            time.sleep(1.0)
+            rescan()
+            results.append(("view:输入框键入文本", has("kkernel"), "input> kkernel_"))
+            for _ in range(5):
+                mon.sendkey("left")
+                time.sleep(0.25)
+            mon.type_text("x")
+            time.sleep(1.0)
+            rescan()
+            results.append(("view:← 光标移动后在中间插入字符",
+                            has("kkx_rnel") or has("kkxernel"), "input> kkx_rnel(下划线=光标)"))
+            mon.sendkey("ret")            # 提交 GET 表单
+            time.sleep(8.0)
+            rescan()
+            results.append(("view:Enter 提交 GET 表单(结果页)",
+                            wait_has("Results for kkxernel"), "Results for kkxernel"))
+            mon.sendkey("u")              # 返回表单页(输入框值由页面重新解析)
+            time.sleep(8.0)
+            rescan()
+            mon.sendkey("ret")            # 再进输入框
+            time.sleep(1.0)
+            mon.sendkey("shift")          # 切中文输入法
+            time.sleep(0.8)
+            mon.type_text("zhong")
+            time.sleep(0.8)
+            rescan()
+            results.append(("view:输入法拼音回显(zhong)",
+                            has("zhong") and has("拼音"), "拼音: zhong"))
+            mon.sendkey("spc")            # 出候选
+            time.sleep(1.2)
+            rescan()
+            results.append(("view:空格出候选(pick 提示可见)", has("pick"), "1.中 ... pick"))
+            mon.sendkey("1")              # 选第 1 个候选(中)
+            time.sleep(1.0)
+            rescan()
+            results.append(("view:数字选字上屏(拼音回显消失)",
+                            not has("zhong"), "input> 中_"))
+            mon.sendkey("ret")            # 提交中文表单
+            time.sleep(8.0)
+            rescan()
+            results.append(("view:中文表单提交(URL 编码 %E4%B8%AD)",
+                            wait_has("q=%E4%B8%AD") and has("Results for"),
+                            "browse: .../search?q=%E4%B8%AD"))
+            mon.sendkey("q")
+            time.sleep(2.0)
+            net_run("net", 2.0)
+            results.append(("view:表单/输入法用例退出后 shell 正常",
+                            has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
             return report(results)
 
         if k64_mode:

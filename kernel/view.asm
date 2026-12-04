@@ -57,6 +57,24 @@ view_msg_prefix db 'http://', 0
 view_msg_link   db 'link ', 0
 view_msg_hint   db 'up/down scroll  Tab/left/right link  Enter open  1-9 link  u back  space PgUp/PgDn  r reload  q quit', 0
 
+; ---- M9/M10:输入框编辑(光标 + 输入法)用到的数据 ----
+view_edit_buf    times 64 db 0
+view_edit_len    dd 0
+view_edit_pos    dd 0
+view_edit_idx    dd 0
+view_ime_on      dd 0
+view_ime_state   dd 0
+view_ime_ch      times 4 db 0
+view_msg_edit    db 'input> ', 0
+view_msg_pinyin  db '  拼音: ', 0
+view_msg_kind_input  db 'input ', 0
+view_msg_kind_submit db 'submit ', 0
+ves_src          dd 0
+ves_len          dd 0
+ves_ch           dd 0
+ves_chbuf        times 2 db 0
+view_edit_hit    dd 0
+
 ; ===========================================================================
 ;  view_buf_put:al=渲染器要输出的字符 -> 写进页面缓冲
 ;    (http_out_mode=1 时被 http_emit 调用,替代 term_putc)
@@ -392,6 +410,30 @@ view_draw_status:
     call view_append_dec
     mov al, ' '
     stosb
+    ; 选中标记的种类(链接不显示)
+    mov eax, [view_sel]
+    cmp eax, [view_nlinks]
+    jae .url
+    movzx eax, byte [http_link_kind + eax]
+    cmp eax, HTTP_MARKER_INPUT
+    je .st_input
+    cmp eax, HTTP_MARKER_SUBMIT
+    je .st_submit
+    jmp .url
+.st_input:
+    mov esi, view_msg_kind_input
+    call view_append_str
+    mov eax, [view_sel]
+    imul eax, HTTP_INPUT_NAME_MAX
+    mov esi, http_input_name
+    add esi, eax
+    call view_append_str
+    mov al, ' '
+    stosb
+    jmp .url
+.st_submit:
+    mov esi, view_msg_kind_submit
+    call view_append_str
 .url:
     mov esi, view_cur_url
     call view_append_str
@@ -717,7 +759,7 @@ view_run:
     call view_draw
     jmp .keywait
 .enter:
-    call view_open_sel
+    call view_activate
     jmp .keywait
 .back:
     call view_hist_pop
@@ -738,6 +780,500 @@ view_run:
     jmp .keywait
 .quit:
     mov dword [view_key], 1
+    popad
+    ret
+
+
+; ===========================================================================
+;  M9/M10:输入框编辑 + 输入法(拼音)
+; ===========================================================================
+
+; ---------------------------------------------------------------------------
+;  view_activate:Enter —— 按选中标记种类分派
+; ---------------------------------------------------------------------------
+view_activate:
+    pushad
+    mov eax, [view_sel]
+    cmp eax, [view_nlinks]
+    jae .done
+    movzx eax, byte [http_link_kind + eax]
+    cmp eax, HTTP_MARKER_INPUT
+    je .edit
+    cmp eax, HTTP_MARKER_SUBMIT
+    je .submit
+    call view_open_sel
+    jmp .done
+.edit:
+    call view_edit_input
+    call view_draw
+    jmp .done
+.submit:
+    call view_submit_form
+.done:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_edit_insert_str:esi=源,ecx=长度 → 插入到编辑缓冲光标处,光标后移
+; ---------------------------------------------------------------------------
+view_edit_insert_str:
+    pushad
+    mov [ves_src], esi
+    mov [ves_len], ecx
+    ; 尾部(含 0)右移 ecx
+    mov eax, [view_edit_len]
+    mov ecx, eax
+    sub ecx, [view_edit_pos]           ; 光标后字节数
+    mov edx, ecx
+    add edx, [view_edit_pos]           ; = len
+    ; 从后往前拷:esi = buf+len, edi = buf+len+veclen
+    mov edi, view_edit_buf
+    add edi, [view_edit_len]
+    add edi, [ves_len]
+    mov esi, view_edit_buf
+    add esi, [view_edit_len]
+    inc ecx                            ; 含结尾 0
+    cld
+    std                                ; 从尾往前
+    rep movsb
+    cld
+    ; 拷新字节
+    mov esi, [ves_src]
+    mov edi, view_edit_buf
+    add edi, [view_edit_pos]
+    mov ecx, [ves_len]
+    rep movsb
+    ; 长度和光标
+    mov eax, [ves_len]
+    add [view_edit_len], eax
+    add [view_edit_pos], eax
+    mov eax, [view_edit_len]
+    mov byte [view_edit_buf + eax], 0
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_edit_insert_al:插入 ASCII 字符(调用通用插入)
+; ---------------------------------------------------------------------------
+view_edit_insert_al:
+    pushad
+    mov [ves_ch], al
+    mov esi, ves_chbuf
+    mov al, [ves_ch]
+    mov [ves_chbuf], al
+    mov byte [ves_chbuf + 1], 0
+    mov ecx, 1
+    call view_edit_insert_str
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_edit_del:删光标处的一个字符(UTF-8 整字符)
+; ---------------------------------------------------------------------------
+view_edit_del:
+    pushad
+    mov eax, [view_edit_pos]
+    cmp eax, [view_edit_len]
+    jae .done
+    ; 字符起点 pos,找下一个字符起点
+    mov ebx, eax
+    inc ebx
+.scan:
+    cmp ebx, [view_edit_len]
+    jae .len_ok
+    mov al, [view_edit_buf + ebx]
+    and al, 0xC0
+    cmp al, 0x80
+    jne .len_ok
+    inc ebx
+    jmp .scan
+.len_ok:
+    mov ecx, ebx
+    sub ecx, [view_edit_pos]           ; 删几个字节
+    ; 尾部左移
+    mov esi, view_edit_buf
+    add esi, ebx
+    mov edi, view_edit_buf
+    add edi, [view_edit_pos]
+    mov eax, [view_edit_len]
+    sub eax, ebx
+    inc eax                            ; 含结尾 0
+    cld
+    rep movsb
+    mov eax, ebx
+    sub eax, [view_edit_pos]
+    sub [view_edit_len], eax
+.done:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_edit_back:退格删前一个字符
+; ---------------------------------------------------------------------------
+view_edit_back:
+    pushad
+    mov eax, [view_edit_pos]
+    test eax, eax
+    jz .done
+    ; 找前一个字符起点
+    dec eax
+.scan:
+    test eax, eax
+    jz .start_ok
+    mov bl, [view_edit_buf + eax]
+    and bl, 0xC0
+    cmp bl, 0x80
+    jne .start_ok
+    dec eax
+    jmp .scan
+.start_ok:
+    mov [view_edit_hit], eax
+    ; 删 [hit, pos)
+    mov esi, view_edit_buf
+    add esi, [view_edit_pos]
+    mov edi, view_edit_buf
+    add edi, [view_edit_hit]
+    mov ecx, [view_edit_len]
+    sub ecx, [view_edit_pos]
+    inc ecx
+    cld
+    rep movsb
+    mov eax, [view_edit_pos]
+    sub eax, [view_edit_hit]
+    sub [view_edit_len], eax
+    mov eax, [view_edit_hit]
+    mov [view_edit_pos], eax
+.done:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_edit_save:把编辑缓冲写回当前输入框
+; ---------------------------------------------------------------------------
+view_edit_save:
+    pushad
+    mov eax, [view_edit_idx]
+    imul eax, HTTP_INPUT_VAL_MAX
+    mov edi, http_input_val
+    add edi, eax
+    mov esi, view_edit_buf
+    mov ecx, HTTP_INPUT_VAL_MAX
+    call http_copy_tok
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_ime_commit:把 view_ime_ch 里的 3 字节 UTF-8 插到光标处
+; ---------------------------------------------------------------------------
+view_ime_commit:
+    pushad
+    mov esi, view_ime_ch
+    mov ecx, 3
+    call view_edit_insert_str
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_edit_draw:重画编辑行(前缀 + 缓冲 + 光标下划线 + 拼音回显)
+; ---------------------------------------------------------------------------
+view_edit_draw:
+    pushad
+    mov eax, [view_rows]
+    dec eax
+    xor ebx, ebx
+    call tty_set_rowcol
+    call tty_erase_line
+    mov al, COL_HEADER
+    call term_set_color
+    mov esi, view_msg_edit
+    call term_print
+    mov al, COL_OK
+    call term_set_color
+    mov esi, view_edit_buf
+    call term_print
+    ; 光标
+    mov eax, [view_rows]
+    dec eax
+    mov ebx, [view_edit_pos]
+    add ebx, 7
+    call tty_set_rowcol
+    mov al, '_'
+    call term_putc
+    ; 拼音回显
+    cmp dword [ime_len], 0
+    je .out
+    mov al, COL_HEADER
+    call term_set_color
+    mov esi, view_msg_pinyin
+    call term_print
+    mov esi, ime_buf
+    call term_print
+.out:
+    mov al, COL_NORMAL
+    call term_set_color
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_submit_form:提交当前页表单(GET)→打开拼好的 URL
+; ---------------------------------------------------------------------------
+view_submit_form:
+    pushad
+    call http_form_submit
+    test eax, eax
+    jz .fail
+    call view_hist_push
+    mov esi, http_submit_url
+    call view_load
+    call view_draw
+    jmp .done
+.fail:
+    mov eax, [view_rows]
+    dec eax
+    xor ebx, ebx
+    call tty_set_rowcol
+    call tty_erase_line
+    mov al, COL_ERR
+    call term_set_color
+    mov esi, http_msg_form_none
+    call term_print
+    mov al, COL_NORMAL
+    call term_set_color
+    call view_draw
+.done:
+    popad
+    ret
+
+; ---------------------------------------------------------------------------
+;  view_edit_input:编辑当前选中的输入框(支持光标移动 + 拼音输入法)
+; ---------------------------------------------------------------------------
+view_edit_input:
+    pushad
+    ; 初始缓冲 = 输入框当前值
+    mov eax, [view_sel]
+    mov [view_edit_idx], eax
+    imul eax, HTTP_INPUT_VAL_MAX
+    mov esi, http_input_val
+    add esi, eax
+    mov edi, view_edit_buf
+    xor ecx, ecx
+.cp:
+    lodsb
+    stosb
+    test al, al
+    jz .cpd
+    inc ecx
+    jmp .cp
+.cpd:
+    mov [view_edit_len], ecx
+    mov [view_edit_pos], ecx
+    mov dword [view_ime_state], 0
+    call view_edit_draw
+.kloop:
+    call kbd_getkey
+    cmp eax, KBD_IME_TOGGLE
+    je .toggle
+    cmp dword [view_ime_on], 0
+    je .plain
+    cmp dword [view_ime_state], 0
+    jne .picking
+    ; ---- 敲拼音 ----
+    cmp eax, 'a'
+    jb .ime_special
+    cmp eax, 'z'
+    ja .ime_special
+    mov ebx, [ime_len]
+    cmp ebx, IME_BUF_MAX - 1
+    jae .kloop
+    mov [ime_buf + ebx], al
+    inc dword [ime_len]
+    mov ebx, [ime_len]
+    mov byte [ime_buf + ebx], 0
+    call view_edit_draw
+    jmp .kloop
+.ime_special:
+    cmp eax, 13
+    jne .is_space
+    cmp dword [ime_len], 0
+    je .plain                          ; 没敲拼音时回车 = 提交表单
+    jmp .ime_open
+.is_space:
+    cmp eax, 32
+    je .ime_open
+    cmp eax, 8
+    je .ime_back
+    cmp eax, 27
+    je .ime_esc
+    jmp .kloop
+.ime_back:
+    cmp dword [ime_len], 0
+    je .plain
+    dec dword [ime_len]
+    mov ebx, [ime_len]
+    mov byte [ime_buf + ebx], 0
+    call view_edit_draw
+    jmp .kloop
+.ime_esc:
+    call ime_abort
+    call ime_reset
+    call view_edit_draw
+    jmp .kloop
+.ime_open:
+    mov esi, ime_buf
+    call ime_begin
+    test eax, eax
+    jz .ime_none
+    mov dword [view_ime_state], 1
+    mov dword [ime_state], 1
+    call ime_show
+    call view_edit_draw
+    jmp .kloop
+.ime_none:
+    call ime_abort
+    call view_edit_draw
+    jmp .kloop
+.picking:
+    cmp eax, '1'
+    jb .pk_special
+    cmp eax, '9'
+    ja .pk_special
+    sub eax, '1'
+    add eax, [ime_win]
+    cmp eax, [ime_count]
+    jae .kloop
+    call ime_char_ptr
+    mov esi, eax
+    mov edi, view_ime_ch
+    mov ecx, 3
+    cld
+    rep movsb
+    call view_ime_commit
+    call ime_cancel
+    call ime_reset
+    mov dword [view_ime_state], 0
+    mov dword [ime_state], 0
+    call view_edit_draw
+    jmp .kloop
+.pk_special:
+    cmp eax, 32
+    je .pk_first
+    cmp eax, 13
+    je .pk_first
+    cmp eax, ','
+    je .pk_prev
+    cmp eax, '.'
+    je .pk_next
+    cmp eax, 8
+    je .pk_cancel
+    cmp eax, 27
+    je .pk_cancel
+    jmp .kloop
+.pk_first:
+    mov eax, [ime_win]
+    cmp eax, [ime_count]
+    jae .kloop
+    call ime_char_ptr
+    mov esi, eax
+    mov edi, view_ime_ch
+    mov ecx, 3
+    cld
+    rep movsb
+    call view_ime_commit
+    call ime_cancel
+    call ime_reset
+    mov dword [view_ime_state], 0
+    mov dword [ime_state], 0
+    call view_edit_draw
+    jmp .kloop
+.pk_prev:
+    call ime_page_prev
+    call ime_show
+    call view_edit_draw
+    jmp .kloop
+.pk_next:
+    call ime_page_next
+    call ime_show
+    call view_edit_draw
+    jmp .kloop
+.pk_cancel:
+    call ime_cancel
+    call ime_reset
+    mov dword [view_ime_state], 0
+    mov dword [ime_state], 0
+    call view_edit_draw
+    jmp .kloop
+.toggle:
+    call ime_abort
+    call ime_reset
+    mov dword [view_ime_state], 0
+    mov dword [ime_state], 0
+    mov eax, [view_ime_on]
+    xor eax, 1
+    mov [view_ime_on], eax
+    call view_edit_draw
+    jmp .kloop
+.plain:
+    cmp eax, 0x103
+    je .left
+    cmp eax, 0x104
+    je .right
+    cmp eax, 0x105
+    je .homek
+    cmp eax, 0x106
+    je .endk
+    cmp eax, 0x107
+    je .delk
+    cmp eax, 8
+    je .backk
+    cmp eax, 13
+    je .commit
+    cmp eax, 27
+    je .cancel
+    cmp eax, 32
+    jb .kloop
+    cmp eax, 126
+    ja .kloop
+    call view_edit_insert_al
+    call view_edit_draw
+    jmp .kloop
+.left:
+    cmp dword [view_edit_pos], 0
+    je .kloop
+    dec dword [view_edit_pos]
+    call view_edit_draw
+    jmp .kloop
+.right:
+    mov eax, [view_edit_pos]
+    cmp eax, [view_edit_len]
+    jae .kloop
+    inc dword [view_edit_pos]
+    call view_edit_draw
+    jmp .kloop
+.homek:
+    mov dword [view_edit_pos], 0
+    call view_edit_draw
+    jmp .kloop
+.endk:
+    mov eax, [view_edit_len]
+    mov [view_edit_pos], eax
+    call view_edit_draw
+    jmp .kloop
+.delk:
+    call view_edit_del
+    call view_edit_draw
+    jmp .kloop
+.backk:
+    call view_edit_back
+    call view_edit_draw
+    jmp .kloop
+.commit:
+    call view_edit_save
+    call view_submit_form
+    jmp .out
+.cancel:
+    call ime_abort
+    call ime_reset
+.out:
     popad
     ret
 

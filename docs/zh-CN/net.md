@@ -344,6 +344,56 @@ Tab/左右键在链接之间跳、回车打开、`u` 后退、`q` 退出。实�
 反白属性 `0x70` 会被 `fb_color_of` 当成普通灰(它取高半字节),高亮改成亮黄
 `0x0E` 才看得见。
 
+## 机制 #12:表单输入框 + GET 提交
+
+`view` 现在能认 `<form>` / `<input>` / `<button>` 了(只支持 GET):
+
+- 渲染器给每个标记记一个种类(`http_link_kind`:链接/输入框/提交按钮);
+  `<input type="text" name="q" value="...">` 会输出 `[n]` 标记并把 name/value
+  存进 `http_input_name` / `http_input_val`(各有长度上限),`<input type="submit">`
+  和 `<button>` 输出提交按钮标记;`hidden`/`checkbox`/`radio` 先跳过;
+  `type=submit/button/reset/image` 都按"提交按钮"处理;
+- `<form action=...>` 的 action 记进 `http_form_action`;没写 action 就退回当前路径;
+- 提交时 `http_form_submit` 把 action 用 `http_resolve` 补成绝对 URL,再拼
+  `?name=urlencode(value)&...`(空格→`+`,普通字符直传,其余 `%XX`),得到
+  `http_submit_url`,然后照常 `view_load` 打开结果页;
+- `view` 里 Enter 按种类分派:链接→打开、输入框→进入编辑、提交按钮→提交。
+
+```
+(* w *) > view 10.0.2.100 8080/search
+  Search
+  [1] [2]
+  [1/2] link 1/2 input q http://10.0.2.100:8080/search
+(* w *) >      ← Enter 进输入框,敲 kkernel 回车
+  [1/4] http://10.0.2.100:8080/search?q=kkernel
+  Results for kkernel
+```
+
+## 机制 #13:输入框编辑(光标 + 拼音输入法)
+
+输入框不再只能"从末尾追加+退格",而是真正的行编辑:
+
+- 编辑缓冲 `view_edit_buf` 64 字节 + 光标位置;←/→ 移光标、Home/End 首尾、
+  Delete 删光标处字符、退格删前一个字符;插入/删除都按 UTF-8 整字符处理
+  (退格会跳过 `0x80~0xBF` 续字节,不会把汉字删成半个);
+- 光标用一个下划线字符画在输入行(BE 模式下不依赖硬件光标);
+- 输入法直接复用内核自带的 `kernel/ime.asm`(和 shell 同一套拼音):Shift 单独
+  按一下切中英,中文状态下敲拼音(`zhong`)、空格/回车出候选、`1`-`9` 选字、
+  `,/.` 翻页、Esc 取消;选中的汉字插进编辑缓冲,状态行显示拼音回显;
+- 回车提交:没敲拼音时回车 = 提交表单(中文输入法开着也一样),值按 UTF-8
+  逐字节 URL 编码(`中` → `%E4%B8%AD`)。
+
+```
+(* w *) > view 10.0.2.100 8080/search   ← Enter 进输入框,Shift 切中文,敲 zhong
+  input> _  拼音: zhong
+  1.中 2.种 3.重 ... 1-9 pick  space pick first ,/. page 1/2 Esc cancel
+  ← 按 1 上屏
+  input> 中_
+  ← 回车提交
+  [1/4] http://10.0.2.100:8080/search?q=%E4%B8%AD
+  Results for 中
+```
+
 ## 真实外网验证
 
 不用 `guestfwd`,直接 `-nic user,model=e1000`(QEMU 用户网络 NAT)也能真的上网:
@@ -416,7 +466,14 @@ make test-net
 `browse 10.0.2.100 8080/redir` 跟随 302 到 `/page2` 并渲染出正文;
 最后跑交互式浏览器 `view 10.0.2.100 8080`(全屏渲染 + 状态栏 URL/链接计数、
 `right` 选中下一个链接、`Tab` 循环到最后一个、`Enter` 打开绝对链接 page4、
-`u` 返回根页面、`q` 退出后清屏回到 shell),共 38 项。
+`u` 返回根页面、`q` 退出后清屏回到 shell)。
+
+最后是 M9/M10 的表单与输入法:`view 10.0.2.100 8080/search` 打开表单页
+(断言 `Search` / `[1]` / `[2]`)、Enter 进输入框(编辑行 `input>`)、键入
+`kkernel`、← 左移两次后插入 `X`、回车提交(结果页 `Results for kkXernel`)、
+`u` 回表单页、Shift 切中文后敲 `zhong`(拼音回显)、空格出候选(pick 提示)、
+按 `1` 上屏(拼音回显消失)、回车提交(状态栏 URL 里 `q=%E4%B8%AD` 且结果页
+正常)、`q` 退出后 shell 的 `net` 命令仍可用。共 48 项。
 
 - **ARP 只能解析"下一跳",不能解析最终目的 IP**:发送给外网地址时,如果直接对
   目的 IP 发 ARP 请求,没人会应答,帧根本发不出去(症状:网关 `10.0.2.2`、guestfwd
@@ -446,9 +503,10 @@ make test-net
   302 重定向,但没有历史回退、代理/认证、Cookie、表单、CSS 布局、图片解码,
   也不支持 HTTPS(TLS 是另一个大坑);它的定位是证明"TCP/IP 栈能撑起真实应用"。
 - `view` 是自研的**交互式**浏览器:全屏重画 + 滚动 + 链接选中/打开/后退,
-  但仍然没有真 `curses`/termcap 库、没有表单/历史前进、没有表格对齐、只认
-  8×16 ASCII 字体画链接高亮;它证明"能交互地浏览网页",而完整的 lynx/links
-  移植(w3m 的 dump 路径 + 迷你 curses)留作后续。
+  并支持表单输入框(GET 提交)与行编辑/拼音输入法;但仍然没有真 `curses`/
+  termcap 库、没有历史前进、没有表格对齐、表单只支持 GET(没有 POST/多选/
+  文件上传)、只认 8×16 ASCII 字体画链接高亮;它证明"能交互地浏览和填写网页",
+  而完整的 lynx/links 移植(w3m 的 dump 路径 + 迷你 curses)留作后续。
 
 ## 下一步
 
@@ -463,6 +521,8 @@ make test-net
 7. ~~文本浏览器:HTTP 请求 + HTML→文本渲染 + `browse` 命令~~(M6 已完成,见上文机制 #9);
 8. ~~链接收集 + `links`/`follow` + HTTP 302 重定向~~(M7 已完成,见上文机制 #10);
 9. ~~交互式浏览器 `view`:全屏/滚动/选链接/打开/返回/退出~~(M8 已完成,见上文机制 #11);
-10. 之后的增强方向:TCP 重传/超时/滑动窗口、DNS 缓存、浏览器前进历史、
-   表格对齐/表单 GET/POST,再评估把更完整的浏览器(lynx/links 的一部分,
-   或 w3m 的渲染核心)移植进来。
+10. ~~表单输入框 + GET 提交~~(M9 已完成,见上文机制 #12);
+11. ~~输入框光标编辑 + 拼音输入法~~(M10 已完成,见上文机制 #13);
+12. 之后的增强方向:HTTPS/TLS(真上 Bing 等站点的前提)、TCP 重传/超时/滑动窗口、
+   DNS 缓存、浏览器前进历史、POST 表单、表格对齐,再评估把更完整的浏览器
+   (lynx/links 的一部分,或 w3m 的渲染核心)移植进来。

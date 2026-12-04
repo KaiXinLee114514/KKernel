@@ -73,6 +73,29 @@ elif path == "/page3":
 elif path == "/page4":
     BODY = b"<html><body><h1>Page Four</h1><p>Absolute link works.</p></body></html>\n"
     RESP = respond(b"200 OK", BODY)
+elif path.startswith("/search"):
+    # 表单页 + 提交后的结果页(M9 输入框测试用)
+    if "?" in path:
+        q = path.split("?", 1)[1]
+        q = q.split("q=", 1)[1].split("&", 1)[0] if "q=" in q else ""
+        from urllib.parse import unquote
+        q = unquote(q.replace("+", " "))
+        q = q.replace("<", "&lt;").replace(">", "&gt;")
+        BODY = (
+            b"<html><body><h1>Search</h1><p>Results for "
+            + q.encode("utf-8")
+            + b"</p></body></html>\n"
+        )
+        RESP = respond(b"200 OK", BODY)
+    else:
+        BODY = (
+            b"<html><body><h1>Search</h1>"
+            b"<form action=\"/search\" method=\"get\">"
+            b"<input type=\"text\" name=\"q\" value=\"\">"
+            b"<input type=\"submit\" value=\"Search\">"
+            b"</form></body></html>\n"
+        )
+        RESP = respond(b"200 OK", BODY)
 elif path == "/redir":
     RESP = respond(b"302 Found", b"", extra=b"Location: /page2\r\n")
 else:
