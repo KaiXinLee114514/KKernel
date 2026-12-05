@@ -1251,6 +1251,115 @@ cmd_help:
     call term_print
     call cmdconf_help                     ; CMD.CONF 里的自定义命令
     ret
+
+; ---------------------------------------------------------------------------
+;  cmd_gnumeme:隐藏彩蛋(故意不写进 help / README / 测试)
+;    用法:gnumeme emacsos|hurd|attwarning|minixisshit|fuckyousysd
+;  纯娱乐:没有真功能,不碰文件系统、不碰网络,不会 panic 真系统。
+; ---------------------------------------------------------------------------
+cmd_gnumeme:
+    pushad
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .usage
+
+    ; ---- 取第一个词的长度(到空格/串尾) ----
+    mov edi, esi
+    xor ecx, ecx
+.len:
+    mov al, [edi]
+    test al, al
+    jz .got
+    cmp al, ' '
+    je .got
+    inc edi
+    inc ecx
+    jmp .len
+.got:
+    mov [gm_len], ecx
+
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_emacsos
+    call str_eq
+    test eax, eax
+    jnz .emacsos
+
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_hurd
+    call str_eq
+    test eax, eax
+    jnz .hurd
+
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_attwarning
+    call str_eq
+    test eax, eax
+    jnz .attwarning
+
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_minixisshit
+    call str_eq
+    test eax, eax
+    jnz .minix
+
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_fuckyousysd
+    call str_eq
+    test eax, eax
+    jnz .sysd
+
+.usage:
+    mov esi, msg_gm_usage
+    call term_print
+    popad
+    ret
+
+.emacsos:
+    mov esi, msg_gm_emacsos
+    call term_print
+    popad
+    ret
+
+.hurd:
+    mov esi, msg_gm_hurd
+    call term_print
+    mov ecx, TICK_HZ * 2                  ; 停两秒,假装是 panic
+    call pit_wait_ticks
+    popad
+    ret
+
+.attwarning:
+    mov dword [gm_count], 5
+.cd:
+    mov esi, msg_gm_att_cd
+    call term_print
+    mov eax, [gm_count]
+    call term_print_dec
+    mov ecx, TICK_HZ
+    call pit_wait_ticks
+    dec dword [gm_count]
+    jnz .cd
+    mov esi, msg_gm_att_body
+    call term_print
+    popad
+    ret
+
+.minix:
+    mov esi, msg_gm_minix
+    call term_print
+    popad
+    ret
+
+.sysd:
+    mov esi, msg_gm_sysd
+    call term_print
+    popad
+    ret
 ; ---------------------------------------------------------------------------
 ;  debug <what>:诊断/自检类命令都收在这一条下面
 ;  子命令的实现原样复用(它们都从 [cmd_arg] 读参数),所以先把 [cmd_arg] 挪到
@@ -4988,6 +5097,7 @@ n_fmt_dmy  db 'dmy', 0
 n_fmt_time db 'time', 0
 n_style    db 'style', 0
 n_style_plain db 'plain', 0
+n_gnumeme  db 'gnumeme', 0
 n_style_moe   db 'moe', 0
 n_style_dos   db 'dos', 0
 n_style_c64   db 'c64', 0
@@ -5159,6 +5269,7 @@ cmd_table:
     dd n_meminfo, cmd_meminfo
     dd n_swap,   cmd_swap
     dd n_start64, cmd_start64
+    dd n_gnumeme, cmd_gnumeme
     dd 0, 0
 
 ; ---------------------------------------------------------------------------
@@ -5299,6 +5410,61 @@ msg_kill_none  db 'kill: no such process', 10, 0
 msg_kill_pid0  db 'kill: cannot kill pid 0 (pids start at 1; see ps)', 10, 0
 msg_kill_zombie db 'kill: that process is already a zombie (use wait)', 10, 0
 msg_kill_usage db 'usage: kill <pid> [<class>:<action>:<level>]  e.g. kill 5 super:kill:0', 10, 0
+
+
+; ---- gnumeme 彩蛋专用数据(不进 help) ----
+gm_len   dd 0
+gm_count dd 0
+gm_w_emacsos     db 'emacsos', 0
+gm_w_hurd        db 'hurd', 0
+gm_w_attwarning  db 'attwarning', 0
+gm_w_minixisshit db 'minixisshit', 0
+gm_w_fuckyousysd db 'fuckyousysd', 0
+
+msg_gm_usage db 'gnumeme: hidden easter eggs (not in help, on purpose)', 10,
+             db '  emacsos | hurd | attwarning | minixisshit | fuckyousysd', 10, 0
+
+msg_gm_emacsos db 27, '[36m', 10
+    db '  _____ __  __    _    ____  ____  ', 10
+    db ' | ____|  \/  |  / \  / ___|/ ___| ', 10
+    db ' |  _| | |\/| | / _ \| |   \___ \ ', 10
+    db ' | |___| |  | |/ ___ \ |___ ___) |', 10
+    db ' |_____|_|  |_/_/   \_\____|____/ ', 10
+    db 27, '[0m', 10
+    db '        (GNU/Emacs inside — the OS, not the editor)', 10
+    db '        booting lisp machine... C-x C-c to shut down the computer', 10, 0
+
+msg_gm_hurd db '*** ', 27, '[1;31m', 'KERNEL PANIC', 27, '[0m', ' ***', 10
+    db '  Reason: Loser than the Linux', 10
+    db '  Fatal exception: none — it is not even a kernel.', 10, 10
+    db '  The GNU Hurd is not a kernel, it is a herd of servers.', 10
+    db '  The system has been halted.', 10
+    db '  (just kidding — the Hurd never actually started anyway)', 10, 0
+
+msg_gm_att_cd db 13, 27, '[1;33m', 'AT&T legal notice arriving in ', 27, '[0m', 0
+
+msg_gm_att_body db 10, 27, '[1;33m'
+    db '+-------------------------------------------------------------+', 10
+    db '|  AT&T BELL LABORATORIES - LEGAL DEPARTMENT                   |', 10
+    db '|                                                             |', 10
+    db '|  Unauthorized use of UNIX source code has been detected.    |', 10
+    db '|  Your PID 1 is now the property of Bell Labs.               |', 10
+    db '|  Please remit $100,000 in postage stamps to Murray Hill, NJ.|', 10
+    db '+-------------------------------------------------------------+', 10
+    db 27, '[0m', 0
+
+msg_gm_minix db 27, '[1;32m', '> rm -rf /usr/src/minix', 27, '[0m', 10
+    db 'deleting minix.............................. done', 10
+    db "deleting Tanenbaum's lecture on microkernels... done", 10
+    db 'replacing with Linux 0.01................... done', 10
+    db 'recompiling the world....................... done', 10, 10
+    db 'note: history retconned. Linus was here.', 10, 0
+
+msg_gm_sysd db 27, '[1;31m', 'Systemd is NOT KISS at ALL!', 27, '[0m', 10
+    db '( btw, I use Arch )', 10, 10
+    db 'systemd: reached target BlameUsers.service in 1.2s', 10
+    db 'systemd: 214 services started before your login shell', 10
+    db 'systemd: reboot is not a command, it is a lifestyle', 10, 0
 
 msg_help db \
     'help          show this list', 10, \
