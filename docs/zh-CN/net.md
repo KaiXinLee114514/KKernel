@@ -394,6 +394,74 @@ Tab/左右键在链接之间跳、回车打开、`u` 后退、`q` 退出。实�
   Results for 中
 ```
 
+
+## 机制 #14:HTTPS/TLS(BearSSL C 模块)
+
+浏览器最后一块硬骨头是 HTTPS。TLS 不是手写汇编能搞定的东西,所以这一版把
+**TLS 实现成一个 C 模块**,由内核加载后直接调用:
+
+```
+FAT16 磁盘  BIN/TLS.BIN  (BearSSL, ~100 KiB)
+      │  fat_path + fat_read_file
+      ▼
+0x00800000  内核预留区(pmem_reserve,512 KiB)
+      │  call 0x00800000 (cdecl,参数=struct tls_req*)
+      ▼
+C 模块内:  br_ssl_client_init_full → 自定义 x509(只解析证书取公钥)
+           br_ssl_engine_set_buffer(BR_SSL_BUFSIZE_BIDI)
+           br_ssl_engine_inject_entropy(内核 xorshift 熵)
+           br_ssl_client_reset(host, 0) → br_sslio 收发
+      │  服务表回调: print / print_hex / entropy / tcp_connect / tcp_send / tcp_recv
+      ▼
+内核:  tcp_stream_read() 把明文拷回 tcp_rx_buf,后续 HTTP/HTML 管线复用
+```
+
+要点:
+
+- C 模块是扁平的二进制 blob(自写 crt0 清 `.bss`,链接脚本固定基址
+  `0x00800000`),内核用 `pmem_reserve` 预留后直接 call,ring0 共享地址空间;
+  模块通过**函数指针服务表**用内核能力(打印/熵/TCP),不需要新增系统调用。
+- 内核侧 `https://` scheme:`http_parse` 识别 scheme 并设默认端口 443;
+  `http_visit` 遇到 https 走 `tls_https_fetch`,把模块返回的明文当作响应体,
+  后面的 body 定位/重定向/渲染/表单逻辑完全复用。
+- 证书:**只解析、不验证信任链**——用 BearSSL 公开的 `br_x509_decoder`
+  解出证书 DER 里的服务器公钥(握手验证 ServerKeyExchange 签名需要它),
+  跳过信任锚/CA/有效期检查。这是 MVP 的安全让步,**不能用于敏感数据**;
+  后续可以换 `br_x509_minimal` + 内置 CA 信任锚。
+- 明文缓冲 `TLS_OUT_CAP = 16383`(16 KiB,等于当前 TCP 收包缓冲上限)。
+  Bing 这类大页面会被截断,下一步要把 HTTP 明文缓冲扩成 pmem 动态大缓冲。
+
+示例(真实外网,`-nic user,model=e1000`):
+
+```
+(* w *) browse https://example.com
+browse: resolving example.com
+browse: resolved -> 172.66.147.243
+browse: GET / from 172.66.147.243:443
+tls: C module loaded, 103016 bytes
+tls: handshake + fetch (this may take a few seconds)...
+tls: bearssl client, connecting tcp...
+tsending request...
+tls: reading response...
+tls: response bytes=0x00000379
+tls: got 889 bytes
+browse: connected, waiting for response...
+browse: received 889 bytes of HTTP response
+Example Domain
+This domain is for use in documentation examples without needing permission.
+...
+```
+
+`view https://example.com` 同样可用(状态栏显示 `https://example.com/`),
+`view https://www.bing.com/search?q=kkernel` 也能拿到 Bing 的 HTML 并渲染标题,
+但正文受 16 KiB 限制。
+
+`tls` 命令只做模块自检(加载 + 打印大小):
+```
+(* w *) tls
+tls: C module loaded, 103016 bytes
+```
+
 ## 真实外网验证
 
 不用 `guestfwd`,直接 `-nic user,model=e1000`(QEMU 用户网络 NAT)也能真的上网:
@@ -473,7 +541,7 @@ make test-net
 `kkernel`、← 左移两次后插入 `X`、回车提交(结果页 `Results for kkXernel`)、
 `u` 回表单页、Shift 切中文后敲 `zhong`(拼音回显)、空格出候选(pick 提示)、
 按 `1` 上屏(拼音回显消失)、回车提交(状态栏 URL 里 `q=%E4%B8%AD` 且结果页
-正常)、`q` 退出后 shell 的 `net` 命令仍可用。共 48 项。
+正常)、`q` 退出后 shell 的 `net` 命令仍可用。共 50 项。
 
 - **ARP 只能解析"下一跳",不能解析最终目的 IP**:发送给外网地址时,如果直接对
   目的 IP 发 ARP 请求,没人会应答,帧根本发不出去(症状:网关 `10.0.2.2`、guestfwd
@@ -500,8 +568,9 @@ make test-net
 - TCP 收数据只按顺序接:序号对不上就只回 ACK、等发送方重发(重发我们还没实现,
   真实网络丢包时会卡住)——这也是下一步要补的。
 - `browse` 只是"文本浏览器内核":支持 HTTP/1.0 + 单页渲染 + 链接收集/`follow` +
-  302 重定向,但没有历史回退、代理/认证、Cookie、表单、CSS 布局、图片解码,
-  也不支持 HTTPS(TLS 是另一个大坑);它的定位是证明"TCP/IP 栈能撑起真实应用"。
+  302 重定向,但没有历史回退、代理/认证、Cookie、表单、CSS 布局、图片解码;
+  HTTPS 已支持(见机制 #14,但**不验证证书链**,演示用);它的定位是证明
+  "TCP/IP 栈能撑起真实应用"。
 - `view` 是自研的**交互式**浏览器:全屏重画 + 滚动 + 链接选中/打开/后退,
   并支持表单输入框(GET 提交)与行编辑/拼音输入法;但仍然没有真 `curses`/
   termcap 库、没有历史前进、没有表格对齐、表单只支持 GET(没有 POST/多选/
@@ -523,6 +592,9 @@ make test-net
 9. ~~交互式浏览器 `view`:全屏/滚动/选链接/打开/返回/退出~~(M8 已完成,见上文机制 #11);
 10. ~~表单输入框 + GET 提交~~(M9 已完成,见上文机制 #12);
 11. ~~输入框光标编辑 + 拼音输入法~~(M10 已完成,见上文机制 #13);
-12. 之后的增强方向:HTTPS/TLS(真上 Bing 等站点的前提)、TCP 重传/超时/滑动窗口、
-   DNS 缓存、浏览器前进历史、POST 表单、表格对齐,再评估把更完整的浏览器
+12. ~~HTTPS/TLS:BearSSL C 模块 + `https://` scheme~~(M11 已完成,见上文机制 #14;
+    证书链未验证、明文缓冲 16 KiB 是已知限制);
+13. 之后的增强方向:证书链真验证(br_x509_minimal + 内置 CA)、HTTP 明文缓冲扩到
+   pmem 大缓冲(Bing 这类大页面)、TCP 重传/超时/滑动窗口、DNS 缓存、
+   浏览器前进历史、POST 表单、表格对齐,再评估把更完整的浏览器
    (lynx/links 的一部分,或 w3m 的渲染核心)移植进来。

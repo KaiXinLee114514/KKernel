@@ -54,6 +54,7 @@ view_msg_nopage db 'view: out of memory (page pool)', 10, 0
 view_msg_fail   db 'view: cannot open that URL', 10, 0
 view_msg_hist   db 'view: no history', 10, 0
 view_msg_prefix db 'http://', 0
+view_msg_prefix_https db 'https://', 0
 view_msg_link   db 'link ', 0
 view_msg_hint   db 'up/down scroll  Tab/left/right link  Enter open  1-9 link  u back  space PgUp/PgDn  r reload  q quit', 0
 
@@ -209,13 +210,27 @@ view_load:
 view_cur_url_build:
     pushad
     mov edi, view_cur_url
+    cmp dword [http_is_https], 0
+    jne .use_https
     mov esi, view_msg_prefix
     call http_append
+    jmp .after_prefix
+.use_https:
+    mov esi, view_msg_prefix_https
+    call http_append
+.after_prefix:
     mov esi, http_last_host
     call http_append
     movzx eax, word [http_last_port]
+    cmp dword [http_is_https], 0
+    je .cmp_http
+    cmp eax, 443
+    je .noport
+    jmp .append_port
+.cmp_http:
     cmp eax, 80
     je .noport
+.append_port:
     mov al, ':'
     stosb
     movzx eax, word [http_last_port]

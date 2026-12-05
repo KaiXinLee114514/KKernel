@@ -326,6 +326,18 @@ pinyin:
 	python3 tools/mkpinyin.py 6000 progs/PINYIN.BIN
 
 # ---------------------------------------------------------------------------
+#  C 模块:SSL/TLS(extensions/tls，内核加载到 0x00800000 执行)
+#  源码树里带了 BearSSL(extensions/tls/bearssl)，不依赖联网。
+# ---------------------------------------------------------------------------
+TLSBIN := $(BUILD)/TLS.BIN
+TLS_SRCS := extensions/tls/build.sh extensions/tls/crt0.S extensions/tls/kk_libc.c \
+            extensions/tls/tls_main.c extensions/tls/link.ld \
+            $(wildcard extensions/tls/kkinc/*.h) $(wildcard extensions/tls/kkinc/sys/*.h)
+
+$(TLSBIN): $(TLS_SRCS) | $(BUILD)
+	BEARSSL=$(CURDIR)/extensions/tls/bearssl OUT=$(BUILD) bash extensions/tls/build.sh
+
+# ---------------------------------------------------------------------------
 #  镜像里的文件系统布局:根目录只留子目录,不再散落文件。
 #  名字带 A/B/C.TXT=hostpath 就是放进子目录(mkfat 自动建父目录);
 #  以 / 结尾的名字是"建一个空目录"。
@@ -335,7 +347,7 @@ pinyin:
 # ---------------------------------------------------------------------------
 TCCINC_FILES := $(foreach h,$(notdir $(wildcard tccinc/*.h)),INCLUDE/$(h)=tccinc/$(h))
 
-MKFAT_FILES := BIN/ BIN/K64.BIN=$(BUILD)/K64.BIN BIN/TCC.BIN=$(BUILD)/TCC.BIN \
+MKFAT_FILES := BIN/ BIN/K64.BIN=$(BUILD)/K64.BIN BIN/TCC.BIN=$(BUILD)/TCC.BIN BIN/TLS.BIN=$(TLSBIN) \
 	    $(foreach p,$(PROGS) $(C_PROGS),BIN/$(p)=$(BUILD)/$(p)) \
 	    LIB/ LIB/CRT_TCC.O=$(CRT_TCC_OBJ) LIB/MINIC.O=$(MINIC_OBJ) \
 	    SYS/ SYS/RC.CONF=progs/RC.CONF SYS/CMD.CONF=progs/CMD.CONF SYS/PINYIN.BIN=$(PINYIN_BIN) \
@@ -358,7 +370,7 @@ MKFAT_FILES := BIN/ BIN/K64.BIN=$(BUILD)/K64.BIN BIN/TCC.BIN=$(BUILD)/TCC.BIN \
 
 $(HDIMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel.bin $(CRT_TCC_OBJ) $(MINIC_OBJ) font/full-kkf.bin \
           $(PINYIN_BIN) $(BUILD)/K64.BIN $(P1_HELLO_ELF) $(P2_FILE_ELF) $(P2_BRK_ELF) $(P2_DATA_TXT) \
-          $(P3_STAT_ELF) $(P3_DENTS_ELF) $(P3_TIME_ELF) $(P4_FORK_ELF) $(P4_KILL_ELF) $(P4_EXEC_ELF) $(BUILD)/TCC.BIN \
+          $(P3_STAT_ELF) $(P3_DENTS_ELF) $(P3_TIME_ELF) $(P4_FORK_ELF) $(P4_KILL_ELF) $(P4_EXEC_ELF) $(BUILD)/TCC.BIN $(TLSBIN) \
           $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF progs/CMD.CONF progs/JPKR.TXT progs/ZH.TXT progs/EN.TXT \
           progs/DEV_README.TXT progs/DEV_NODE.txt progs/TCC_INC.C tools/mkimg.py tools/mkfat.py \
           $(wildcard tccinc/*.h) \
@@ -375,7 +387,7 @@ TTY_IMG := $(BUILD)/kkernel-tty.img
 TTY_MKFAT_FILES := $(filter-out SYS/RC.CONF=progs/RC.CONF,$(MKFAT_FILES))
 
 $(TTY_IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel.bin $(CRT_TCC_OBJ) $(MINIC_OBJ) font/full-kkf.bin \
-          $(PINYIN_BIN) $(BUILD)/K64.BIN $(BUILD)/TCC.BIN \
+          $(PINYIN_BIN) $(BUILD)/K64.BIN $(BUILD)/TCC.BIN $(TLSBIN) \
           $(PROG_BINS) progs/README.TXT progs/NOTES.TXT progs/RC.CONF progs/CMD.CONF progs/JPKR.TXT progs/ZH.TXT progs/EN.TXT \
           progs/DEV_README.TXT progs/DEV_NODE.txt progs/TCC_INC.C tools/mkimg.py tools/mkfat.py \
           $(wildcard tccinc/*.h) \

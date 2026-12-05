@@ -1480,6 +1480,19 @@ def main() -> int:
             net_run("net", 2.0)
             results.append(("view:表单/输入法用例退出后 shell 正常",
                             has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
+
+            # ---- M11:HTTPS/TLS(BearSSL C 模块) ----
+            net_run("tls", 4.0)
+            results.append(("tls:C 模块加载并打印大小",
+                            has("tls: C module loaded") and has("bytes"),
+                            "tls: C module loaded, N bytes"))
+            net_run("browse https://example.com", 32.0)
+            results.append(("browse:HTTPS 真实网页(TLS 握手 + 渲染)",
+                            wait_has("Example Domain") and has("tls: response bytes"),
+                            "Example Domain / tls: response bytes=..."))
+            net_run("net", 2.0)
+            results.append(("https:用例之后 shell 正常",
+                            has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
             return report(results)
 
         if k64_mode:

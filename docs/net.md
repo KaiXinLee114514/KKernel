@@ -472,6 +472,83 @@ The input field is now a real line editor:
   Results for 中
 ```
 
+## Mechanism #14: HTTPS/TLS (a BearSSL C module)
+
+The last hard bone: HTTPS. TLS is not something to hand-write in assembly, so it
+lives in a **C module** that the kernel loads and calls directly:
+
+```
+FAT16 disk   BIN/TLS.BIN  (BearSSL, ~100 KiB)
+      |  fat_path + fat_read_file
+      v
+0x00800000  kernel-reserved region (pmem_reserve, 512 KiB)
+      |  call 0x00800000 (cdecl, argument = struct tls_req*)
+      v
+C module: br_ssl_client_init_full -> custom x509 (parse cert, key only)
+          br_ssl_engine_set_buffer(BR_SSL_BUFSIZE_BIDI)
+          br_ssl_engine_inject_entropy(kernel xorshift entropy)
+          br_ssl_client_reset(host, 0) -> br_sslio read/write
+      |  service table callbacks: print / print_hex / entropy /
+      |                           tcp_connect / tcp_send / tcp_recv
+      v
+kernel: tcp_stream_read() copies plaintext back into tcp_rx_buf; the rest of
+        the HTTP/HTML pipeline (body detection, redirects, rendering, forms) is
+        reused unchanged
+```
+
+Highlights:
+
+- The C module is a flat binary blob (custom crt0 zeroes `.bss`; linker script
+  pins the base at `0x00800000`). The kernel reserves the region with
+  `pmem_reserve` and calls it in ring 0 (shared address space); the module gets
+  kernel services through a **function-pointer service table**, so no new system
+  calls are needed.
+- Kernel-side `https://` scheme: `http_parse` recognises the scheme and defaults
+  the port to 443; `http_visit` sends https requests through `tls_https_fetch`
+  and treats the module's plaintext output as the HTTP response.
+- Certificates: **parsed, not validated** -- BearSSL's public `br_x509_decoder`
+  extracts the server public key from the leaf certificate DER (needed to verify
+  the ServerKeyExchange signature), while trust anchors / CA chain / validity
+  dates are skipped. This is an MVP security trade-off and **must not be used
+  for sensitive data**; swapping in `br_x509_minimal` with embedded trust
+  anchors is the future path.
+- Plaintext buffer `TLS_OUT_CAP = 16383` (16 KiB, matching the current TCP
+  receive buffer). Big pages such as Bing get truncated; the next step is to
+  grow the HTTP plaintext buffer into a pmem-backed large buffer.
+
+Example (real internet via `-nic user,model=e1000`):
+
+```
+(* w *) browse https://example.com
+browse: resolving example.com
+browse: resolved -> 172.66.147.243
+browse: GET / from 172.66.147.243:443
+tls: C module loaded, 103016 bytes
+tls: handshake + fetch (this may take a few seconds)...
+tls: bearssl client, connecting tcp...
+tls: sending request...
+tls: reading response...
+tls: response bytes=0x00000379
+tls: got 889 bytes
+browse: connected, waiting for response...
+browse: received 889 bytes of HTTP response
+Example Domain
+This domain is for use in documentation examples without needing permission.
+...
+```
+
+`view https://example.com` works too (the status bar shows
+`https://example.com/`), and `view https://www.bing.com/search?q=kkernel`
+fetches Bing's HTML and renders its title (body content is limited by the
+16 KiB cap).
+
+The `tls` command is a module self-check (load + report size):
+
+```
+(* w *) tls
+tls: C module loaded, 103016 bytes
+```
+
 ## Testing
 
 ```bash
@@ -502,7 +579,7 @@ Then M9/M10: `view 10.0.2.100 8080/search` opens the form page (asserting
 `zhong` shows the pinyin echo, space opens the candidate page (the `pick` hint is
 visible), `1` picks the character (pinyin echo disappears), Enter submits (the
 status-bar URL contains `q=%E4%B8%AD` and the result page renders) and `q` quits
-back to a working shell `net` command. 48 assertions in total.
+back to a working shell `net` command, plus HTTPS via the BearSSL C module. 50 assertions in total.
 
 - **ARP only resolves the next hop, not the final destination**: for an off-subnet
   address, ARPing the final destination gets no reply and the frame is never sent
@@ -537,16 +614,17 @@ back to a working shell `net` command. 48 assertions in total.
   retransmission we cannot yet trigger (a real-world loss would stall).
 - `browse` is only a **text-browser core**: HTTP/1.0 + single-page rendering + link
   collection/`follow` + 302 redirects, but no history/back navigation, no proxy/auth,
-  no cookies, no forms, no CSS layout, no image decoding and no HTTPS (TLS is a
-  separate large project); its job is to prove the TCP/IP stack can carry a real
-  application.
+  no cookies, no forms, no CSS layout, no image decoding; HTTPS is supported via
+  Mechanism #14 (MVP: certificate chain not validated); its job is to prove the
+  TCP/IP stack can carry a real application.
 - `view` is a home-grown **interactive** browser: full-screen redraw + scrolling +
   link select/open/back, plus form input boxes (GET submission) and line editing with
   a pinyin IME; but still no real `curses`/termcap library, no forward history, no
-  table alignment, GET-only forms (no POST/checkboxes/file uploads) and its link
-  highlight only works with the 8x16 ASCII font. It proves interactive browsing and
-  form filling works, while porting a more complete lynx/links (w3m's dump path + a
-  mini curses) remains future work.
+  table alignment, GET-only forms (no POST/checkboxes/file uploads), its link
+  highlight only works with the 8x16 ASCII font, and https pages are limited to a
+  16 KiB plaintext buffer. It proves interactive browsing and form filling works,
+  while porting a more complete lynx/links (w3m's dump path + a mini curses)
+  remains future work.
 
 ## Next
 
@@ -568,7 +646,11 @@ bone remains:
    (M8 done, see Mechanism #11 above);
 10. ~~form input boxes + GET submission~~ (M9 done, see Mechanism #12 above);
 11. ~~input-line cursor editing + pinyin IME~~ (M10 done, see Mechanism #13 above);
-12. further improvements: HTTPS/TLS (a prerequisite for real sites like Bing), TCP
-   retransmission/timeout/sliding window, DNS cache, forward history, POST forms,
-   table alignment, then evaluate porting a more complete browser (part of
-   lynx/links, or w3m's rendering core).
+12. ~~HTTPS/TLS: a BearSSL C module + the `https://` scheme~~ (M11 done, see
+    Mechanism #14 above; certificate chain not validated and the 16 KiB plaintext
+    buffer are known limitations);
+13. further improvements: real certificate-chain validation (br_x509_minimal +
+    embedded trust anchors), grow the HTTP plaintext buffer into a pmem-backed
+    large buffer (big pages like Bing), TCP retransmission/timeout/sliding window,
+    DNS cache, forward history, POST forms, table alignment, then evaluate porting
+    a more complete browser (part of lynx/links, or w3m's rendering core).

@@ -52,10 +52,10 @@ ip            show our IPv4 config (address / mask / gateway / DNS) and the ARP 
 dhcp          run the DHCP client once (DISCOVER/OFFER/REQUEST/ACK) and print the leased address/mask/gateway/DNS
 dns <name>    resolve a host name to an IPv4 address over DNS (10.0.2.3:53, A record)
 tcp <ip>[:port] open a TCP connection (default port 80), send GET / HTTP/1.0, print the response size and status line, then close
-browse <host|ip>[:port][/path]  fetch a web page and render it with the text-browser core: strip tags, skip script/style, decode entities, wrap at 78 columns (e.g. browse 10.0.2.100 8080)
+browse <url>  fetch a web page and render it with the text-browser core: strip tags, skip script/style, decode entities, wrap at 78 columns; both http:// and https:// are supported (e.g. browse https://example.com)
 links         list the links collected from the last rendered page (numbered, for use with follow)
 follow <n>    open link #n from the last rendered page (absolute/root-relative/relative href)
-view <url>    full-screen interactive browser: arrows scroll, Tab/left/right pick a link,
+view <url>    full-screen interactive browser: arrows scroll, Tab/left/right pick a link (http or https),
               Enter opens, u goes back, q quits; in a form Enter edits the input
               (left/right/Home/End/Delete), Shift toggles the pinyin IME, Enter submits
               the GET form (e.g. view 10.0.2.100 8080)

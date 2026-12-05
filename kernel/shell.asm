@@ -4967,6 +4967,7 @@ n_browse db 'browse', 0
 n_links  db 'links', 0
 n_follow db 'follow', 0
 n_view   db 'view', 0
+n_tls    db 'tls', 0
 n_dhcp   db 'dhcp', 0
 n_dns    db 'dns', 0
 n_shell  db 'shell', 0
@@ -5137,6 +5138,7 @@ cmd_table:
     dd n_links,  cmd_links
     dd n_follow, cmd_follow
     dd n_view,   cmd_view
+    dd n_tls,    cmd_tls
     dd n_dhcp,   cmd_dhcp
     dd n_dns,    cmd_dns
     dd n_shell,  cmd_shell
@@ -5320,6 +5322,7 @@ msg_help db \
     'links         list the links collected from the last rendered page', 10, \
     'follow <n>    open link #n from the last rendered page (absolute/relative href)', 10, \
     'view <url>    full-screen interactive browser: scroll, follow links, back (q quits)', 10, \
+    'tls           load the C TLS module and run its self-test (M11 C module ABI)', 10, \
     'dhcp          run the DHCP client (DISCOVER/OFFER/REQUEST/ACK) and show the lease', 10, \
     'dns <name>    resolve a host name to an IPv4 address via DNS (10.0.2.3:53)', 10, \
     'tty           console TTY: state / on / off (ANSI) / ascii / utf8 / esc (ESC demo)', 10, \

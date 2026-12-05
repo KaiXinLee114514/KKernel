@@ -2290,6 +2290,60 @@ tcp_connect:
     xor eax, eax
     ret
 
+
+; ---------------------------------------------------------------------------
+;  tcp_stream_read:esi=缓冲, ecx=上限 -> eax=读到的字节数
+;                  0 = 对端已关闭且没数据; -1 = 超时
+;   把 tcp_rx_buf 里已收到的字节搬给调用方(TLS 模块用),剩余数据前移。
+; ---------------------------------------------------------------------------
+tcp_stream_read:
+    pushad
+    mov [tsr_buf], esi
+    mov [tsr_cap], ecx
+    mov dword [tsr_tries], 1200000
+.loop:
+    mov eax, [tcp_rx_len]
+    test eax, eax
+    jnz .have
+    cmp dword [tcp_rx_fin], 0
+    jne .closed
+    call net_poll_frame
+    dec dword [tsr_tries]
+    jnz .loop
+    mov dword [tsr_ret], -1
+    jmp .done
+.have:
+    mov ecx, [tcp_rx_len]
+    cmp ecx, [tsr_cap]
+    jbe .n
+    mov ecx, [tsr_cap]
+.n:
+    mov [tsr_n], ecx
+    mov esi, tcp_rx_buf
+    mov edi, [tsr_buf]
+    rep movsb
+    ; 剩余数据前移
+    mov eax, [tcp_rx_len]
+    sub eax, [tsr_n]
+    mov [tcp_rx_len], eax
+    test eax, eax
+    jz .copied
+    mov esi, tcp_rx_buf
+    add esi, [tsr_n]
+    mov edi, tcp_rx_buf
+    mov ecx, eax
+    rep movsb
+.copied:
+    mov eax, [tsr_n]
+    mov [tsr_ret], eax
+    jmp .done
+.closed:
+    mov dword [tsr_ret], 0
+.done:
+    popad
+    mov eax, [tsr_ret]
+    ret
+
 ; ---------------------------------------------------------------------------
 ;  tcp_send:esi=数据,ecx=长度 -> eax=1 成功 / 0 失败(按 MSS 1460 分段发)
 ; ---------------------------------------------------------------------------
@@ -2688,7 +2742,8 @@ http_parse:
     mov esi, [cmd_arg]
     cmp byte [esi], 0
     je .fail
-    ; 跳过 "http://"
+    ; 识别 "http://" / "https://" 前缀
+    mov dword [http_is_https], 0
     cmp byte [esi], 'h'
     jne .after_scheme
     cmp byte [esi + 1], 't'
@@ -2697,6 +2752,8 @@ http_parse:
     jne .after_scheme
     cmp byte [esi + 3], 'p'
     jne .after_scheme
+    cmp byte [esi + 4], 's'
+    je .scheme_https
     cmp byte [esi + 4], ':'
     jne .after_scheme
     cmp byte [esi + 5], '/'
@@ -2704,6 +2761,16 @@ http_parse:
     cmp byte [esi + 6], '/'
     jne .after_scheme
     add esi, 7
+    jmp .after_scheme
+.scheme_https:
+    cmp byte [esi + 5], ':'
+    jne .after_scheme
+    cmp byte [esi + 6], '/'
+    jne .after_scheme
+    cmp byte [esi + 7], '/'
+    jne .after_scheme
+    mov dword [http_is_https], 1
+    add esi, 8
 .after_scheme:
     mov edi, http_host
 .host_loop:
@@ -2725,6 +2792,10 @@ http_parse:
     cmp byte [http_host], 0
     je .fail
     mov word [http_port], 80
+    cmp dword [http_is_https], 0
+    je .port_default_done
+    mov word [http_port], 443
+.port_default_done:
     cmp byte [esi], ':'
     je .port
     cmp byte [esi], '/'
@@ -3587,13 +3658,27 @@ http_resolve:
     jmp .done
 .relative:
     mov edi, [hrs_dst]
+    cmp dword [http_is_https], 0
+    jne .use_https
     mov esi, http_abs_prefix
     call http_append
+    jmp .after_scheme
+.use_https:
+    mov esi, http_abs_prefix_https
+    call http_append
+.after_scheme:
     mov esi, http_last_host
     call http_append
     movzx eax, word [http_last_port]
+    cmp dword [http_is_https], 0
+    je .cmp_http_port
+    cmp eax, 443
+    je .no_port
+    jmp .append_port
+.cmp_http_port:
     cmp eax, 80
     je .no_port
+.append_port:
     mov al, ':'
     stosb
     movzx eax, word [http_last_port]
@@ -3863,6 +3948,10 @@ http_visit:
     call term_print_dec
     mov al, 10
     call term_putc
+    ; ---- 先拼好请求(https 也要用) ----
+    call http_build_request
+    cmp dword [http_is_https], 0
+    jne .do_https
     mov eax, [http_ip]
     movzx edx, word [http_port]
     call tcp_connect
@@ -3871,13 +3960,23 @@ http_visit:
     mov esi, http_msg_conn
     call term_print
     ; ---- 发请求 ----
-    call http_build_request
     mov esi, http_req_buf
     mov ecx, [http_req_len]
     call tcp_send
     test eax, eax
     jz .conn_fail
-    ; ---- 收响应 ----
+    jmp .after_send
+.do_https:
+    ; ---- TLS 客户端(C 模块):整段请求/响应都在这里完成 ----
+    call tls_https_fetch
+    cmp eax, -1
+    je .conn_fail
+    mov esi, http_msg_conn
+    call term_print
+.after_send:
+    ; ---- 收响应(https 已直接拿到明文,跳过 TCP 收包循环) ----
+    cmp dword [http_is_https], 0
+    jne .recv_done
     mov dword [tcp_tries], 1200000
 .recv_loop:
     cmp dword [tcp_rx_fin], 0
@@ -4623,6 +4722,12 @@ tcp_rx_len      dd 0
 tcp_rx_fin      dd 0
 tcp_rst         dd 0
 tcp_tries       dd 0
+; tcp_stream_read 的局部量
+ tsr_buf         dd 0
+ tsr_cap         dd 0
+ tsr_tries       dd 0
+ tsr_n           dd 0
+ tsr_ret         dd 0
 tcp_ip_ptr      dd 0
 tcp_ip_hlen     dd 0
 tcp_hdr_ptr     dd 0
@@ -4674,6 +4779,7 @@ hr_tag_end      dd 0
 hr_ch           dd 0
 hr_tag_buf      times 96 db 0
 http_ret        dd 0
+http_is_https   dd 0
 http_host       times 64 db 0
 http_path       times 128 db 0
 http_port       dw 80
@@ -4714,6 +4820,7 @@ http_msg_usage    db 'usage: browse <host|ip>[:port][/path]', 10, 0
 http_t_a         db 'a', 0
 http_msg_loc     db 'location:', 0
 http_abs_prefix  db 'http://', 0
+http_abs_prefix_https db 'https://', 0
 http_msg_redirect db 'browse: redirect -> ', 0
 http_msg_redir_lim db 'browse: too many redirects', 10, 0
 follow_msg_bad   db 'follow: invalid link number (see links)', 10, 0

@@ -160,7 +160,7 @@ docs/        架构、踩坑、shell 命令、子系统文档
 | [docs/zh-CN/encoding.md](docs/zh-CN/encoding.md) | UTF-8、字库、拼音输入法 |
 | [docs/zh-CN/programs.md](docs/zh-CN/programs.md) | 用户程序(SDK) 与 int 0x30 API |
 | [docs/zh-CN/pci.md](docs/zh-CN/pci.md) | PCI 总线枚举 |
-| [docs/zh-CN/net.md](docs/zh-CN/net.md) | 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP + 文本浏览器(links/follow 链接跳转 + 302 重定向) |
+| [docs/zh-CN/net.md](docs/zh-CN/net.md) | 网络(一):Intel e1000 驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP + 文本浏览器(交互式 view/表单/输入法) + HTTPS(BearSSL C 模块) |
 | [docs/zh-CN/usb-disk.md](docs/zh-CN/usb-disk.md) | USB 大容量储存（读写 + FAT16/FAT32 挂载） |
 | [docs/zh-CN/pipes.md](docs/zh-CN/pipes.md) | 顺序管道实现 |
 | [docs/zh-CN/devices.md](docs/zh-CN/devices.md) | `/DEV` 设备层 |
@@ -174,7 +174,7 @@ docs/        架构、踩坑、shell 命令、子系统文档
 
 - **单用户，无账户/权限体系**：隔离只有 ring 3；FAT 没有权限位。(现在有了,文档懒得更新 临时加的几句 总之有了 Super=root=SYSTEM为最高账户 密码root 剩下的我也不知道了)
 - **没有 fork/exec/信号**：程序由 shell 启动，退出回 shell；**内存级 fork + 写时复制（CoW）尚未实现**，属于 Phase 3 路线图（注：KiFS 文件系统里的 CoW 是文件数据块的写时复制，与本条不同）。(实际上有了)
-- **网络只有一条最小路径**：e1000 轮询驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + 单连接 TCP 客户端 + `browse` 文本浏览器内核（含 `links`/`follow` 链接跳转与 302 重定向）；没有 IRQ、没有重传/窗口、只有轮询，详见 [docs/zh-CN/net.md](docs/zh-CN/net.md)。
+- **网络只有一条最小路径**：e1000 轮询驱动 + ARP + IPv4/ICMP + UDP/DHCP/DNS + 单连接 TCP 客户端 + `browse`/`view` 文本浏览器（表单/输入法/链接跳转/302 重定向）+ HTTPS（BearSSL C 模块，**暂不验证证书链**、明文缓冲 16 KiB）；没有 IRQ、没有重传/窗口、只有轮询，详见 [docs/zh-CN/net.md](docs/zh-CN/net.md)。
 - **USB 控制器只支持 UHCI（全速 12 Mbps）**：USB2.0 高速（EHCI）/USB3（xHCI）尚未实现。大容量存储已支持读写 + FAT16/FAT32 挂载；不支持热插拔，第一个 USB 设备必须是盘（插 usb-kbd 时可当键盘用）。
 - **单核**：无 SMP；图形终端逐像素刷新，不适合高频动画游戏。
 - 真机兼容性有限（主要在 QEMU 验证）；详细清单见 [docs/zh-CN/known-issues.md](docs/zh-CN/known-issues.md)。(实在是没那么多钱买新设备做experiments了!)

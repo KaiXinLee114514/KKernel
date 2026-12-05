@@ -46,12 +46,13 @@ ip            看本机 IPv4 配置(地址/掩码/网关/DNS)和 ARP 缓存表
 dhcp          跑一遍 DHCP 客户端(DISCOVER/OFFER/REQUEST/ACK),打印租到的地址/掩码/网关/DNS
 dns <域名>    用 DNS 把域名解析成 IPv4 地址(10.0.2.3:53,查 A 记录)
 tcp <ip>[:端口] 打开一条 TCP 连接(默认端口 80),发 GET / HTTP/1.0 并打印响应字节数与状态行,再关连接
-browse <host|ip>[:端口][/路径]  抓一个网页并用文本浏览器内核渲染:剥标签、跳过 script/style、解 HTML 实体、78 列折行(例:browse 10.0.2.100 8080)
+browse <url>  抓一个网页并用文本浏览器内核渲染:剥标签、跳过 script/style、解 HTML 实体、78 列折行;支持 http:// 与 https://(例:browse https://example.com)
 links         列出上一页收集到的链接(带编号,配合 follow 用)
 follow <n>    打开上一页的第 n 个链接(根相对/相对/绝对链接自动补全)
-view <url>    全屏交互式浏览:方向键滚动、Tab/左右选链接、回车打开、u 返回、q 退出
+view <url>    全屏交互式浏览:方向键滚动、Tab/左右选链接、回车打开、u 返回、q 退出(http/https 均可,例:view https://example.com)
               表单里回车进输入框(←/→/Home/End/Delete 编辑),Shift 切中文拼音输入,
               回车按 GET 提交表单(例:view 10.0.2.100 8080)
+tls           加载 TLS C 模块并打印大小(https 请求由 browse/view 自动使用)
 date [fmt]    读 CMOS 时钟:裸 date 打日期+时间+星期,加 ymd / mdy / dmy / time 换格式
 style [名字]  换提示符样式:kao(颜文字 (・ω・),报错变 (；ω；),默认)/ plain(朴素 >)/ moe(萌:かいかーねる>,报错带吐槽)/ dos(C:\>)/ c64(READY.);裸 style 看现在用的哪个
 pci [b:s.f]   PCI 总线枚举:裸 pci 列出总线上所有设备,加 0:1.2 这种地址看单台详情
