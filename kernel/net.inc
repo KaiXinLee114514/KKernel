@@ -178,7 +178,9 @@ NET_DNS_MAX_ANSWER   equ 512             ; 答案缓冲上限
 NET_TCP_HDR_SIZE  equ 20
 NET_TCP_MSS       equ 1460               ; IP 1500 - IP 20 - TCP 20
 TCP_WIN           equ 4096               ; 通告窗口(本栈接收上限)
-TCP_RX_CAP        equ 16384              ; 接收缓冲上限
+TCP_RX_PAGES      equ 64                 ; TCP 接收缓冲页数(64 × 4096 = 256 KiB)
+TCP_RX_CAP        equ TCP_RX_PAGES * 4096 ; 大一统接收缓冲上限(动态分配)
+TCP_RX_SMALL_CAP  equ 16384              ; 分配失败时的静态回退缓冲上限
 TCP_SRC_PORT      equ 0x4B00             ; 本地端口基数(实际会轮转,见 tcp_connect)
 NET_TCP_PORT_HTTP equ 80
 TCP_FLAG_FIN      equ 0x01

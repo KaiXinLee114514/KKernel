@@ -182,6 +182,19 @@ net_init:
     jz .nomem
     mov [net_tx_buf], eax
 
+    ; ---- TCP 接收缓冲:优先动态大缓冲(默认 256 KiB),失败回退静态 16 KiB ----
+    mov ecx, TCP_RX_PAGES
+    call pmem_alloc_pages
+    test eax, eax
+    jz .rx_small
+    mov [tcp_rx_ptr], eax
+    mov dword [tcp_rx_cap], TCP_RX_CAP
+    jmp .rx_done
+.rx_small:
+    mov dword [tcp_rx_ptr], tcp_rx_static
+    mov dword [tcp_rx_cap], TCP_RX_SMALL_CAP
+.rx_done:
+
     ; ---- 两个环先清零 ----
     mov edi, [net_rx_desc]
     xor eax, eax
@@ -610,6 +623,17 @@ net_print_info:
     mov esi, net_msg_count2
     call term_print
     mov eax, [net_tx_cnt]
+    call term_print_dec
+    mov al, 10
+    call term_putc
+
+    mov esi, net_msg_rxbuf
+    call term_print
+    mov eax, [tcp_rx_ptr]
+    call term_print_hex
+    mov esi, net_msg_rxcap
+    call term_print
+    mov eax, [tcp_rx_cap]
     call term_print_dec
     mov al, 10
     call term_putc
@@ -2319,7 +2343,7 @@ tcp_stream_read:
     mov ecx, [tsr_cap]
 .n:
     mov [tsr_n], ecx
-    mov esi, tcp_rx_buf
+    mov esi, [tcp_rx_ptr]
     mov edi, [tsr_buf]
     rep movsb
     ; 剩余数据前移
@@ -2328,9 +2352,9 @@ tcp_stream_read:
     mov [tcp_rx_len], eax
     test eax, eax
     jz .copied
-    mov esi, tcp_rx_buf
+    mov esi, [tcp_rx_ptr]
     add esi, [tsr_n]
-    mov edi, tcp_rx_buf
+    mov edi, [tcp_rx_ptr]
     mov ecx, eax
     rep movsb
 .copied:
@@ -2495,15 +2519,15 @@ net_tcp_handle:
     mov ecx, eax
     mov eax, [tcp_rx_len]
     add eax, ecx
-    cmp eax, TCP_RX_CAP
+    cmp eax, [tcp_rx_cap]
     jbe .copy
-    mov ecx, TCP_RX_CAP
+    mov ecx, [tcp_rx_cap]
     sub ecx, [tcp_rx_len]
     test ecx, ecx
     jle .advance
 .copy:
     mov edx, ecx
-    mov edi, tcp_rx_buf
+    mov edi, [tcp_rx_ptr]
     add edi, [tcp_rx_len]
     mov esi, [tcp_hdr_ptr]
     add esi, [tcp_hdr_len]
@@ -2648,7 +2672,7 @@ cmd_tcp:
     mov ecx, [tcp_rx_len]
     test ecx, ecx
     jz .no_line
-    mov esi, tcp_rx_buf
+    mov esi, [tcp_rx_ptr]
     mov edi, tcp_line_buf
     xor ebx, ebx
 .line_loop:
@@ -3747,7 +3771,7 @@ http_set_url:
 ; ---------------------------------------------------------------------------
 http_status_code:
     pushad
-    mov esi, tcp_rx_buf
+    mov esi, [tcp_rx_ptr]
     cmp byte [esi], 'H'
     jne .no
     cmp byte [esi + 1], 'T'
@@ -3806,7 +3830,7 @@ http_location:
     je .ok_code
     jmp .no
 .ok_code:
-    mov esi, tcp_rx_buf
+    mov esi, [tcp_rx_ptr]
 .scan:
     cmp byte [esi], 0
     je .no
@@ -4024,12 +4048,12 @@ http_visit:
     popad
     ret
 .render:
-    mov esi, tcp_rx_buf
+    mov esi, [tcp_rx_ptr]
     mov ecx, [tcp_rx_len]
     call http_find_body
     test eax, eax
     jz .no_body
-    mov esi, tcp_rx_buf
+    mov esi, [tcp_rx_ptr]
     add esi, eax
     mov ecx, [tcp_rx_len]
     sub ecx, eax
@@ -4561,6 +4585,8 @@ net_msg_link_up  db '  link=up', 10, 0
 net_msg_link_down db '  link=down', 10, 0
 net_msg_ring     db '  rx ring @', 0
 net_msg_ring2    db '  tx ring @', 0
+net_msg_rxbuf    db '  rx buf  @', 0
+net_msg_rxcap    db '  cap ', 0
 net_msg_count    db '  rx pkts=', 0
 net_msg_count2   db '  tx pkts=', 0
 
@@ -4726,7 +4752,9 @@ tcp_snd_iss     dd 0
 tcp_snd_nxt     dd 0
 tcp_snd_una     dd 0
 tcp_rcv_nxt     dd 0
-tcp_rx_buf      times 16384 db 0
+tcp_rx_ptr      dd 0                  ; TCP 接收缓冲基址(pmem 大缓冲或静态回退)
+tcp_rx_cap      dd TCP_RX_SMALL_CAP   ; 当前接收缓冲容量
+tcp_rx_static   times 16384 db 0      ; pmem 分配失败时的回退缓冲
 tcp_rx_len      dd 0
 tcp_rx_fin      dd 0
 tcp_rst         dd 0

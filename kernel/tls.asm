@@ -13,7 +13,7 @@ TLS_RESERVE_SIZE equ 0x00080000         ; 预留 512 KiB 给模块(& 它的静�
 tls_loaded      dd 0
 tls_size        dd 0
 tls_saved_dir   dd 0
-tls_out_phys    dd 0
+tls_plain_cap   dd 0
 tls_plain_len   dd 0
 tls_svc_ret     dd 0
 
@@ -217,18 +217,15 @@ tls_svc_tcp_recv:
 ;    输入: http_host / http_port / http_req_buf / http_req_len / http_ip
 ;    返回: eax = 明文字节数(-1 = 失败)
 ; ---------------------------------------------------------------------------
-TLS_OUT_CAP equ 16383                   ; 明文缓冲上限(留 1 字节给 NUL)
 tls_https_fetch:
     pushad
     call tls_load
     test eax, eax
     jz .fail
-    ; 明文输出缓冲:16 KiB(4 页)
-    mov ecx, 4
-    call pmem_alloc_pages
-    test eax, eax
-    jz .fail
-    mov [tls_out_phys], eax
+    ; 明文直接写进 TCP 接收缓冲(pmem 大缓冲,容量见 tcp_rx_cap)
+    mov eax, [tcp_rx_cap]
+    dec eax                              ; 留 1 字节给 NUL
+    mov [tls_plain_cap], eax
     ; 填请求结构
     mov eax, http_host
     mov [tls_req + 4], eax
@@ -238,9 +235,10 @@ tls_https_fetch:
     mov [tls_req + 12], eax
     mov ax, [http_port]
     mov [tls_req + 16], ax
-    mov eax, [tls_out_phys]
-    mov [tls_req + 20], eax
-    mov dword [tls_req + 24], TLS_OUT_CAP
+    mov eax, [tcp_rx_ptr]
+    mov [tls_req + 20], eax              ; out = TCP 接收缓冲的基址
+    mov eax, [tls_plain_cap]
+    mov [tls_req + 24], eax              ; out_cap = 缓冲容量 - 1
     mov eax, [http_ip]
     mov [tls_req + 28], eax
     ; 调模块
@@ -250,26 +248,19 @@ tls_https_fetch:
     call TLS_LOAD_ADDR
     add esp, 4
     cmp eax, -1
-    je .fail_free
+    je .fail
+    test eax, eax
+    jz .fail
     ; 长度夹到上限
-    cmp eax, TLS_OUT_CAP
+    cmp eax, [tls_plain_cap]
     jbe .len_ok
-    mov eax, TLS_OUT_CAP
+    mov eax, [tls_plain_cap]
 .len_ok:
     mov [tls_plain_len], eax
-    ; 拷到 tcp_rx_buf
-    mov ecx, eax
-    mov esi, [tls_out_phys]
-    mov edi, tcp_rx_buf
-    rep movsb
-    mov eax, [tls_plain_len]
-    mov byte [tcp_rx_buf + eax], 0
+    mov edi, [tcp_rx_ptr]
+    mov byte [edi + eax], 0
     mov [tcp_rx_len], eax
     mov dword [tcp_rx_fin], 1
-    ; 归还临时页
-    mov eax, [tls_out_phys]
-    call pmem_free
-    mov dword [tls_out_phys], 0
     mov esi, tls_msg_tls_ok
     call term_print
     mov eax, [tls_plain_len]
@@ -279,12 +270,6 @@ tls_https_fetch:
     popad
     mov eax, [tls_plain_len]
     ret
-.fail_free:
-    mov eax, [tls_out_phys]
-    test eax, eax
-    jz .fail_free
-    call pmem_free
-    mov dword [tls_out_phys], 0
 .fail:
     mov esi, tls_msg_tls_err
     call term_print

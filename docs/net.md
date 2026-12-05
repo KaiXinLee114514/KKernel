@@ -230,7 +230,8 @@ Three-way handshake:
    `snd_una >= snd_nxt` (wait for the ACK before continuing).
 
 Receive: accept only when the segment's sequence equals `rcv_nxt` (no
-reordering/assembly), copy into a 16 KiB buffer, `rcv_nxt += payload length`, send
+reordering/assembly), copy into `tcp_rx_buf` (256 KiB pmem-backed by default; falls back to a 16 KiB
+static buffer if allocation fails), `rcv_nxt += payload length`, send
 `ACK`. On `FIN`: `rcv_nxt++`, set a flag, ACK and close.
 
 **TCP checksums are mandatory** (UDP may use 0, TCP may not), and they cover a
@@ -499,7 +500,8 @@ C module: br_ssl_client_init_full -> custom x509 (parse cert, key only)
       |  service table callbacks: print / print_hex / entropy /
       |                           tcp_connect / tcp_send / tcp_recv
       v
-kernel: tcp_stream_read() copies plaintext back into tcp_rx_buf; the rest of
+kernel: the TLS module writes plaintext directly into tcp_rx_buf (256 KiB pmem
+buffer); the rest of
         the HTTP/HTML pipeline (body detection, redirects, rendering, forms) is
         reused unchanged
 ```
@@ -520,9 +522,11 @@ Highlights:
   dates are skipped. This is an MVP security trade-off and **must not be used
   for sensitive data**; swapping in `br_x509_minimal` with embedded trust
   anchors is the future path.
-- Plaintext buffer `TLS_OUT_CAP = 16383` (16 KiB, matching the current TCP
-  receive buffer). Big pages such as Bing get truncated; the next step is to
-  grow the HTTP plaintext buffer into a pmem-backed large buffer.
+- Plaintext is written **directly into the TCP receive buffer** `tcp_rx_buf`:
+  `TCP_RX_PAGES = 64` pages = 256 KiB by default, allocated by `net_init` from
+  pmem (falling back to a static 16 KiB buffer). TLS no longer has its own
+  16 KiB plaintext cap, so large pages fit; Bing-style pages still render little
+  visible text because their body is built by JavaScript.
 
 Example (real internet via `-nic user,model=e1000`):
 
@@ -587,7 +591,9 @@ Then M9/M10: `view 10.0.2.100 8080/search` opens the form page (asserting
 `zhong` shows the pinyin echo, space opens the candidate page (the `pick` hint is
 visible), `1` picks the character (pinyin echo disappears), Enter submits (the
 status-bar URL contains `q=%E4%B8%AD` and the result page renders) and `q` quits
-back to a working shell `net` command, plus HTTPS via the BearSSL C module. 50 assertions in total.
+back to a working shell `net` command, plus HTTPS via the BearSSL C module. It
+also asserts the built-in home page (`browse`/`view` with no argument -> `about:home`)
+and the 256 KiB receive buffer (`net` prints `cap 262144`). 54 assertions in total.
 
 - **ARP only resolves the next hop, not the final destination**: for an off-subnet
   address, ARPing the final destination gets no reply and the frame is never sent
@@ -655,10 +661,10 @@ bone remains:
 10. ~~form input boxes + GET submission~~ (M9 done, see Mechanism #12 above);
 11. ~~input-line cursor editing + pinyin IME~~ (M10 done, see Mechanism #13 above);
 12. ~~HTTPS/TLS: a BearSSL C module + the `https://` scheme~~ (M11 done, see
-    Mechanism #14 above; certificate chain not validated and the 16 KiB plaintext
-    buffer are known limitations);
+    Mechanism #14 above; certificate chain not validated is a known limitation;
+    the plaintext buffer has been grown to a 256 KiB pmem buffer);
 13. further improvements: real certificate-chain validation (br_x509_minimal +
-    embedded trust anchors), grow the HTTP plaintext buffer into a pmem-backed
-    large buffer (big pages like Bing), TCP retransmission/timeout/sliding window,
+    embedded trust anchors), server-rendered alternative for Bing/JS pages (or a
+    search endpoint that renders server-side), TCP retransmission/timeout/sliding window,
     DNS cache, forward history, POST forms, table alignment, then evaluate porting
     a more complete browser (part of lynx/links, or w3m's rendering core).

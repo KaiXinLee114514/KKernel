@@ -206,7 +206,8 @@ TCP 的难点不在"发数据",而在**状态机 + 序号**。这一轮只做主
 3. 之后每发一段数据:`snd_nxt += 载荷长度`,再轮询到 `snd_una >= snd_nxt`
    (ACK 回来才继续)。
 
-收数据:序号正好等于 `rcv_nxt` 才收(不做乱序重组),拷贝进 16 KiB 缓冲,
+收数据:序号正好等于 `rcv_nxt` 才收(不做乱序重组),拷贝进 `tcp_rx_buf`
+(默认 256 KiB pmem 动态缓冲,分配失败回退 16 KiB 静态缓冲),
 `rcv_nxt += 载荷长度`,回 `ACK`。收到 `FIN` 时 `rcv_nxt++`、置结束标志,回
 `ACK` 后关闭连接。
 
@@ -419,7 +420,7 @@ C 模块内:  br_ssl_client_init_full → 自定义 x509(只解析证书取公�
            br_ssl_client_reset(host, 0) → br_sslio 收发
       │  服务表回调: print / print_hex / entropy / tcp_connect / tcp_send / tcp_recv
       ▼
-内核:  tcp_stream_read() 把明文拷回 tcp_rx_buf,后续 HTTP/HTML 管线复用
+内核:  TLS 模块把明文直接写进 tcp_rx_buf(256 KiB pmem 大缓冲),后续 HTTP/HTML 管线复用
 ```
 
 要点:
@@ -434,8 +435,10 @@ C 模块内:  br_ssl_client_init_full → 自定义 x509(只解析证书取公�
   解出证书 DER 里的服务器公钥(握手验证 ServerKeyExchange 签名需要它),
   跳过信任锚/CA/有效期检查。这是 MVP 的安全让步,**不能用于敏感数据**;
   后续可以换 `br_x509_minimal` + 内置 CA 信任锚。
-- 明文缓冲 `TLS_OUT_CAP = 16383`(16 KiB,等于当前 TCP 收包缓冲上限)。
-  Bing 这类大页面会被截断,下一步要把 HTTP 明文缓冲扩成 pmem 动态大缓冲。
+- 明文**直接写进 TCP 接收缓冲** `tcp_rx_buf`:默认 `TCP_RX_PAGES = 64` 页
+  = 256 KiB,由 `net_init` 从 pmem 分配(失败回退静态 16 KiB)。TLS 不再有独立的
+  16 KiB 明文上限,大页面也能完整收下;不过 Bing 这类页面正文仍主要由 JS 渲染,
+  服务端返回的 HTML 里可读文本本来就少。
 
 示例(真实外网,`-nic user,model=e1000`):
 
@@ -460,7 +463,7 @@ This domain is for use in documentation examples without needing permission.
 
 `view https://example.com` 同样可用(状态栏显示 `https://example.com/`),
 `view https://www.bing.com/search?q=kkernel` 也能拿到 Bing 的 HTML 并渲染标题,
-但正文受 16 KiB 限制。
+但搜索结果正文由 JS 生成,纯文本浏览器里只有标题等少量文字。
 
 `tls` 命令只做模块自检(加载 + 打印大小):
 ```
@@ -547,7 +550,8 @@ make test-net
 `kkernel`、← 左移两次后插入 `X`、回车提交(结果页 `Results for kkXernel`)、
 `u` 回表单页、Shift 切中文后敲 `zhong`(拼音回显)、空格出候选(pick 提示)、
 按 `1` 上屏(拼音回显消失)、回车提交(状态栏 URL 里 `q=%E4%B8%AD` 且结果页
-正常)、`q` 退出后 shell 的 `net` 命令仍可用。共 50 项。
+正常)、`q` 退出后 shell 的 `net` 命令仍可用。还断言内置主页(`browse`/`view`
+无参数 → about:home)和 256 KiB 大接收缓冲(`net` 输出 `cap 262144`)。共 **54 项**。
 
 - **ARP 只能解析"下一跳",不能解析最终目的 IP**:发送给外网地址时,如果直接对
   目的 IP 发 ARP 请求,没人会应答,帧根本发不出去(症状:网关 `10.0.2.2`、guestfwd
@@ -599,8 +603,8 @@ make test-net
 10. ~~表单输入框 + GET 提交~~(M9 已完成,见上文机制 #12);
 11. ~~输入框光标编辑 + 拼音输入法~~(M10 已完成,见上文机制 #13);
 12. ~~HTTPS/TLS:BearSSL C 模块 + `https://` scheme~~(M11 已完成,见上文机制 #14;
-    证书链未验证、明文缓冲 16 KiB 是已知限制);
-13. 之后的增强方向:证书链真验证(br_x509_minimal + 内置 CA)、HTTP 明文缓冲扩到
-   pmem 大缓冲(Bing 这类大页面)、TCP 重传/超时/滑动窗口、DNS 缓存、
-   浏览器前进历史、POST 表单、表格对齐,再评估把更完整的浏览器
+    证书链未验证是已知限制;明文缓冲已扩到 256 KiB pmem 大缓冲);
+13. 之后的增强方向:证书链真验证(br_x509_minimal + 内置 CA)、Bing/JS 页面
+   服务端渲染替代(或换用可服务端渲染的搜索端点)、TCP 重传/超时/滑动窗口、
+   DNS 缓存、浏览器前进历史、POST 表单、表格对齐,再评估把更完整的浏览器
    (lynx/links 的一部分,或 w3m 的渲染核心)移植进来。

@@ -12,7 +12,7 @@
 ;    - 抓网页复用 http_set_url / http_visit(重定向、相对链接解析都在里面)。
 ; ============================================================================
 
-VIEW_TEXT_PAGES equ 16
+VIEW_TEXT_PAGES equ 32
 VIEW_TEXT_CAP   equ VIEW_TEXT_PAGES * 4096
 VIEW_MAX_LINES  equ 2048
 

@@ -1264,6 +1264,9 @@ def main() -> int:
             results.append(("net 命令:打印 RX/TX 环地址与收发包计数",
                             has("rx ring @") and has("tx ring @") and has("rx pkts="),
                             "rx ring @0x...  tx ring @0x...  rx pkts=0  tx pkts=0"))
+            results.append(("net 命令:pmem 大接收缓冲(256 KiB)",
+                            has("rx buf  @") and has("cap 262144"),
+                            "rx buf @0x...  cap 262144"))
 
             net_run("arp", 4.0)
             results.append(("arp:收到网关 10.0.2.2 的 ARP 应答",
