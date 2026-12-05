@@ -7,7 +7,8 @@
 ;    print / print_hex / entropy / tcp_connect / tcp_send / tcp_recv
 ; ---------------------------------------------------------------------------
 
-TLS_LOAD_ADDR equ 0x00800000            ; 与 extensions/tls/link.ld 的链接基址一致
+TLS_LOAD_ADDR  equ 0x00800000
+TLS_OUT_PAGES  equ 32            ; TLS 明文输出缓冲:32 页 = 128 KiB            ; 与 extensions/tls/link.ld 的链接基址一致
 TLS_RESERVE_SIZE equ 0x00080000         ; 预留 512 KiB 给模块(& 它的静态数据)
 
 tls_loaded      dd 0
@@ -15,6 +16,7 @@ tls_size        dd 0
 tls_saved_dir   dd 0
 tls_plain_cap   dd 0
 tls_plain_len   dd 0
+tls_out_ptr     dd 0
 tls_svc_ret     dd 0
 
 ; 传给 C 模块的请求结构(见 extensions/tls/tls_main.c 的 struct tls_req)
@@ -222,8 +224,14 @@ tls_https_fetch:
     call tls_load
     test eax, eax
     jz .fail
-    ; 明文直接写进 TCP 接收缓冲(pmem 大缓冲,容量见 tcp_rx_cap)
-    mov eax, [tcp_rx_cap]
+    ; 明文放独立的 pmem 缓冲(不能直接写 tcp_rx_buf —— BearSSL 读网络时
+    ; 内核也正用 tcp_rx_buf 当密文暂存区,两个用途会互相覆盖)
+    mov ecx, TLS_OUT_PAGES
+    call pmem_alloc_pages
+    test eax, eax
+    jz .fail
+    mov [tls_out_ptr], eax
+    mov eax, TLS_OUT_PAGES * 4096
     dec eax                              ; 留 1 字节给 NUL
     mov [tls_plain_cap], eax
     ; 填请求结构
@@ -235,8 +243,8 @@ tls_https_fetch:
     mov [tls_req + 12], eax
     mov ax, [http_port]
     mov [tls_req + 16], ax
-    mov eax, [tcp_rx_ptr]
-    mov [tls_req + 20], eax              ; out = TCP 接收缓冲的基址
+    mov eax, [tls_out_ptr]
+    mov [tls_req + 20], eax              ; out = TLS 明文缓冲
     mov eax, [tls_plain_cap]
     mov [tls_req + 24], eax              ; out_cap = 缓冲容量 - 1
     mov eax, [http_ip]
@@ -257,10 +265,31 @@ tls_https_fetch:
     mov eax, [tls_plain_cap]
 .len_ok:
     mov [tls_plain_len], eax
+    ; 拷进 TCP 接收缓冲(http_visit 从那里读)
+    mov ecx, eax
+    mov esi, [tls_out_ptr]
+    mov edi, [tcp_rx_ptr]
+    cmp ecx, [tcp_rx_cap]
+    jbe .cp_ok
+    mov ecx, [tcp_rx_cap]
+    dec ecx
+.cp_ok:
+    test ecx, ecx
+    jz .no_copy
+    rep movsb
+.no_copy:
+    mov eax, [tls_plain_len]
     mov edi, [tcp_rx_ptr]
     mov byte [edi + eax], 0
     mov [tcp_rx_len], eax
     mov dword [tcp_rx_fin], 1
+    ; 释放 TLS 明文缓冲
+    mov eax, [tls_out_ptr]
+    test eax, eax
+    jz .len_done
+    call pmem_free
+    mov dword [tls_out_ptr], 0
+.len_done:
     mov esi, tls_msg_tls_ok
     call term_print
     mov eax, [tls_plain_len]
@@ -271,6 +300,12 @@ tls_https_fetch:
     mov eax, [tls_plain_len]
     ret
 .fail:
+    mov eax, [tls_out_ptr]
+    test eax, eax
+    jz .fail_msg
+    call pmem_free
+    mov dword [tls_out_ptr], 0
+.fail_msg:
     mov esi, tls_msg_tls_err
     call term_print
     popad

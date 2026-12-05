@@ -53,8 +53,8 @@ static int low_read(void *ctx, unsigned char *buf, size_t len) {
         if (n == 0) {
             return -1;   /* 对端关闭 */
         }
-        if (++retries >= 40) {
-            return -1;   /* 连续 40 拍没数据,认输 */
+        if (++retries >= 12) {
+            return -1;   /* 连续 12 拍没数据,认输 */
         }
     }
 }
@@ -226,7 +226,7 @@ int tls_main(struct tls_req *r) {
     while (total < r->out_cap) {
         int n = br_sslio_read(&ioc, r->out + total, (size_t)(r->out_cap - total));
         if (n <= 0) {
-            break;
+            break;   /* 对端关闭/超时/错误 */
         }
         total += (uint32_t)n;
     }

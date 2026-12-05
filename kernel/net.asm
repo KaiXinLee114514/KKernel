@@ -2324,7 +2324,10 @@ tcp_stream_read:
     pushad
     mov [tsr_buf], esi
     mov [tsr_cap], ecx
-    mov dword [tsr_tries], 1200000
+    ; 时间截止:数据没来就等最多 500 tick(约 5 秒);数据/关闭立即返回。
+    ;   (原来固定轮询 120 万次,在 QEMU 里太快,几秒没数据就误报超时)
+    call pit_get_ticks
+    mov [tsr_start], eax
 .loop:
     mov eax, [tcp_rx_len]
     test eax, eax
@@ -2332,8 +2335,10 @@ tcp_stream_read:
     cmp dword [tcp_rx_fin], 0
     jne .closed
     call net_poll_frame
-    dec dword [tsr_tries]
-    jnz .loop
+    call pit_get_ticks
+    sub eax, [tsr_start]
+    cmp eax, 500
+    jb .loop
     mov dword [tsr_ret], -1
     jmp .done
 .have:
@@ -3035,6 +3040,11 @@ http_put:
     mov [hp_ch], al
     cmp al, 10
     je .nl
+    ; UTF-8 续字节(0x80..0xBF)不能成为折行点:否则会把一个汉字劈成两半
+    mov dl, al
+    and dl, 0xC0
+    cmp dl, 0x80
+    je .emit
     cmp dword [hr_col], 78
     jb .emit
     call http_newline
@@ -4774,6 +4784,7 @@ tcp_tries       dd 0
  tsr_buf         dd 0
  tsr_cap         dd 0
  tsr_tries       dd 0
+tsr_start       dd 0
  tsr_n           dd 0
  tsr_ret         dd 0
 tcp_ip_ptr      dd 0

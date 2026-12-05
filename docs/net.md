@@ -504,10 +504,11 @@ C module: br_ssl_client_init_full -> custom x509 (parse cert, key only)
       |  service table callbacks: print / print_hex / entropy /
       |                           tcp_connect / tcp_send / tcp_recv
       v
-kernel: the TLS module writes plaintext directly into tcp_rx_buf (256 KiB pmem
-buffer); the rest of
-        the HTTP/HTML pipeline (body detection, redirects, rendering, forms) is
-        reused unchanged
+kernel: the TLS module writes plaintext into its own 128 KiB pmem buffer
+        (BearSSL's ciphertext staging also lives in tcp_rx_buf, so the two must
+        not overlap); after the fetch the plaintext is copied into tcp_rx_buf,
+        and the rest of the HTTP/HTML pipeline (body detection, redirects,
+        rendering, forms) is reused unchanged
 ```
 
 Highlights:
@@ -526,11 +527,19 @@ Highlights:
   dates are skipped. This is an MVP security trade-off and **must not be used
   for sensitive data**; swapping in `br_x509_minimal` with embedded trust
   anchors is the future path.
-- Plaintext is written **directly into the TCP receive buffer** `tcp_rx_buf`:
-  `TCP_RX_PAGES = 64` pages = 256 KiB by default, allocated by `net_init` from
-  pmem (falling back to a static 16 KiB buffer). TLS no longer has its own
-  16 KiB plaintext cap, so large pages fit; Bing-style pages still render little
-  visible text because their body is built by JavaScript.
+- Plaintext goes to a **separate 128 KiB pmem buffer** (32 pages): while
+  BearSSL reads the network, the kernel is also using `tcp_rx_buf` as the
+  ciphertext staging area, so plaintext and ciphertext must live in different
+  memory; the result is copied into `tcp_rx_buf` afterwards. Reads use a
+  PIT-based deadline (5 s per wait, up to 12 empty waits) so a momentarily quiet
+  socket is not mistaken for an I/O error and large pages are not truncated.
+- Line wrapping (`http_put`) never breaks inside a UTF-8 multi-byte sequence,
+  so Chinese characters are not split across lines.
+- Request headers follow w3m (`Accept`, `Accept-Encoding: identity`,
+  `User-Agent: w3m/0.5.3`, `Accept-Language`); Bing then returns its normal
+  server-rendered result page. `view https://cn.bing.com` opens the home page,
+  Enter focuses the input box, typing a query and pressing Enter renders the
+  result page.
 
 Example (real internet via `-nic user,model=e1000`):
 
@@ -554,9 +563,9 @@ This domain is for use in documentation examples without needing permission.
 ```
 
 `view https://example.com` works too (the status bar shows
-`https://example.com/`), and `view https://www.bing.com/search?q=kkernel`
-fetches Bing's HTML and renders its title (body content is limited by the
-16 KiB cap).
+`https://example.com/`), and `view https://cn.bing.com/search?q=kkernel`
+renders the real result page (titles, snippets and links), limited by the
+128 KiB plaintext buffer and the no-certificate-validation MVP trade-off.
 
 The `tls` command is a module self-check (load + report size):
 
@@ -666,7 +675,7 @@ bone remains:
 11. ~~input-line cursor editing + pinyin IME~~ (M10 done, see Mechanism #13 above);
 12. ~~HTTPS/TLS: a BearSSL C module + the `https://` scheme~~ (M11 done, see
     Mechanism #14 above; certificate chain not validated is a known limitation;
-    the plaintext buffer has been grown to a 256 KiB pmem buffer);
+    the TLS plaintext buffer is a separate 128 KiB pmem buffer);
 13. further improvements: real certificate-chain validation (br_x509_minimal +
     embedded trust anchors), server-rendered alternative for Bing/JS pages (or a
     search endpoint that renders server-side), TCP retransmission/timeout/sliding window,

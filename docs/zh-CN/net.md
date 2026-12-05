@@ -438,10 +438,15 @@ C 模块内:  br_ssl_client_init_full → 自定义 x509(只解析证书取公�
   解出证书 DER 里的服务器公钥(握手验证 ServerKeyExchange 签名需要它),
   跳过信任锚/CA/有效期检查。这是 MVP 的安全让步,**不能用于敏感数据**;
   后续可以换 `br_x509_minimal` + 内置 CA 信任锚。
-- 明文**直接写进 TCP 接收缓冲** `tcp_rx_buf`:默认 `TCP_RX_PAGES = 64` 页
-  = 256 KiB,由 `net_init` 从 pmem 分配(失败回退静态 16 KiB)。TLS 不再有独立的
-  16 KiB 明文上限,大页面也能完整收下;不过 Bing 这类页面正文仍主要由 JS 渲染,
-  服务端返回的 HTML 里可读文本本来就少。
+- 明文写**独立的 pmem 缓冲**(32 页 = 128 KiB):BearSSL 读网络时内核也在用
+  `tcp_rx_buf` 当密文暂存区,两者不能共用一块内存;抓完后再拷进 `tcp_rx_buf`
+  交给上层解析。读取按 PIT 计时超时(单次最多 5 秒、连续 12 次没数据才放弃),
+  不会再把「一时没数据」误判成 IO 错误而截断大页面。
+- 渲染侧配合:`http_put` 折行时不把 UTF-8 续字节(0x80~0xBF)当折行点,避免
+  一个汉字被劈成两半产生乱码。
+- 请求头照 w3m 补齐(`Accept`/`Accept-Encoding: identity`/`User-Agent: w3m/0.5.3`
+  /`Accept-Language`),Bing 会返回正常的服务端渲染结果页;`view https://cn.bing.com`
+  打开首页 → 回车进输入框 → 输入关键字 → 回车,已能渲染搜索结果页。
 
 示例(真实外网,`-nic user,model=e1000`):
 
@@ -607,7 +612,7 @@ make test-net
 11. ~~输入框光标编辑 + 拼音输入法~~(M10 已完成,见上文机制 #13);
 12. ~~HTTPS/TLS:BearSSL C 模块 + `https://` scheme~~(M11 已完成,见上文机制 #14;
     证书链未验证是已知限制;明文缓冲已扩到 256 KiB pmem 大缓冲);
-13. 之后的增强方向:证书链真验证(br_x509_minimal + 内置 CA)、Bing/JS 页面
-   服务端渲染替代(或换用可服务端渲染的搜索端点)、TCP 重传/超时/滑动窗口、
-   DNS 缓存、浏览器前进历史、POST 表单、表格对齐,再评估把更完整的浏览器
-   (lynx/links 的一部分,或 w3m 的渲染核心)移植进来。
+13. 之后的增强方向:证书链真验证(br_x509_minimal + 内置 CA)、Bing 结果页
+   的排版/翻页体验、TCP 重传/超时/滑动窗口、DNS 缓存、浏览器前进历史、
+   POST 表单、表格对齐,再评估把更完整的浏览器(lynx/links 的一部分,
+   或 w3m 的渲染核心)移植进来。
