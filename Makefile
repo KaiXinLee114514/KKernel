@@ -141,8 +141,11 @@ $(BUILD)/boot.bin: $(BOOT_SRC) | $(BUILD)
 # USE_CUSTOM_FONT=1 时启用实验中的自定义字模(见 font/README.md)
 NASM_DEFS := $(if $(USE_CUSTOM_FONT),-DUSE_CUSTOM_FONT=1)
 
-$(BUILD)/kernel.bin: $(KERNEL_SRCS) $(FONT_DEPS) | $(BUILD)
-	$(NASM) -f bin -I kernel/ $(NASM_DEFS) kernel/start.asm -o $@ -l $(BUILD)/kernel.lst
+$(BUILD)/mainpage.inc: mainpage.html tools/embed_html.py | $(BUILD)
+	python3 tools/embed_html.py mainpage.html $@
+
+$(BUILD)/kernel.bin: $(KERNEL_SRCS) $(FONT_DEPS) $(BUILD)/mainpage.inc | $(BUILD)
+	$(NASM) -f bin -I kernel/ -I $(BUILD) $(NASM_DEFS) kernel/start.asm -o $@ -l $(BUILD)/kernel.lst
 	@printf '   内核:     %s 字节\n' "$$(stat -c %s $@)"
 
 # ---- 64 位内核(x86-64 Phase 1 MVP):独立的平铺镜像,被 FAT 镜像放进 BIN/K64.BIN ----
@@ -454,7 +457,7 @@ test-hd-font: $(PROG_BINS) font/full-kkf.bin progs/README.TXT progs/NOTES.TXT
 
 # 两个"开机就炸"的镜像:自测代码用 -D 开关才编进去,正常镜像里没有
 $(BUILD)/kernel-div.bin: $(KERNEL_SRCS) $(FONT_DEPS) | $(BUILD)
-	$(NASM) -f bin -I kernel/ -DSELFTEST_FAULT=1 kernel/start.asm -o $@ -l $(BUILD)/kernel-div.lst
+	$(NASM) -f bin -I kernel/ -I $(BUILD) -DSELFTEST_FAULT=1 kernel/start.asm -o $@ -l $(BUILD)/kernel-div.lst
 
 $(DIV_IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel-div.bin tools/mkimg.py
 	python3 tools/mkimg.py $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel-div.bin $(DIV_IMG)
@@ -648,7 +651,7 @@ test-shell: $(IMG)
 # 看反汇编: make lst 之后翻 build/*.lst
 lst: $(BOOT_SRCS) $(KERNEL_SRCS) $(FONT_DEPS) | $(BUILD)
 	$(NASM) -f bin $(BOOT_SRC) -o $(BUILD)/boot.bin -l $(BUILD)/boot.lst
-	$(NASM) -f bin -I kernel/ kernel/start.asm -o $(BUILD)/kernel.bin -l $(BUILD)/kernel.lst
+	$(NASM) -f bin -I kernel/ -I $(BUILD) kernel/start.asm -o $(BUILD)/kernel.bin -l $(BUILD)/kernel.lst
 	@echo "反汇编在 $(BUILD)/boot.lst 和 $(BUILD)/kernel.lst"
 
 clean:

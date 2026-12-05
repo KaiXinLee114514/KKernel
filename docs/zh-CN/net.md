@@ -267,6 +267,12 @@ browse: done (connection closed)
 它回一个带 `<h1>`/`<p>&amp;`/`<script>`/`<ul>`/`<pre>`/`<hr>`/`<img>` 的页面,
 断言渲染结果里没有 `<script>` 内容、但有正确的文本和 `[image]`。
 
+
+内置主页:`browse` / `view` 不带参数时会渲染**内置默认主页**,内容来自仓库根目录的
+`mainpage.html`,构建时由 `tools/embed_html.py` 转成 `build/mainpage.inc` 嵌入内核
+(`kernel/homepage.asm`)。主页里的 Google/Bing 链接可以直接回车打开;`view` 的
+状态栏显示 `about:home`。
+
 ## 机制 #10:链接收集 + `links` / `follow` + HTTP 302 重定向
 
 光能"看一页"不算浏览器,能顺着链接走才像。这一轮给渲染器加了三样东西:

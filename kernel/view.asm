@@ -53,6 +53,7 @@ view_msg_usage  db 'usage: view <url>', 10, 0
 view_msg_nopage db 'view: out of memory (page pool)', 10, 0
 view_msg_fail   db 'view: cannot open that URL', 10, 0
 view_msg_hist   db 'view: no history', 10, 0
+view_url_home db 'about:home', 0
 view_msg_prefix db 'http://', 0
 view_msg_prefix_https db 'https://', 0
 view_msg_link   db 'link ', 0
@@ -173,6 +174,28 @@ view_finish:
     popad
     ret
 
+
+; ===========================================================================
+;  view_load_home: 打开内置默认主页(不联网,直接渲染 mainpage.html)
+;  返回 eax=1 成功
+; ===========================================================================
+view_load_home:
+    pushad
+    mov dword [http_out_mode], 1
+    call view_reset
+    mov dword [http_home_mode], 1
+    call home_render
+    call view_finish
+    mov dword [http_out_mode], 0
+    call view_cur_url_build
+    mov eax, [http_link_count]
+    mov [view_nlinks], eax
+    mov dword [view_sel], 0
+    mov dword [view_top], 0
+    popad
+    mov eax, 1
+    ret
+
 ; ===========================================================================
 ;  view_load:esi=URL -> 抓取并渲染到缓冲 -> eax=1/0
 ; ===========================================================================
@@ -209,6 +232,15 @@ view_load:
 ; ===========================================================================
 view_cur_url_build:
     pushad
+    cmp dword [http_home_mode], 0
+    je .real_url
+    mov edi, view_cur_url
+    mov esi, view_url_home
+    call http_append
+    mov byte [edi], 0
+    popad
+    ret
+.real_url:
     mov edi, view_cur_url
     cmp dword [http_is_https], 0
     jne .use_https
@@ -1317,14 +1349,21 @@ cmd_view:
     mov eax, [tty_ctrl_on]
     mov [view_old_ctrl], eax
     mov dword [tty_ctrl_on], 1
-    ; ---- URL ----
+    ; ---- URL(不带参数 = 内置默认主页)----
     mov esi, [cmd_arg]
     cmp byte [esi], 0
-    je .usage
+    jne .have_url
+    mov dword [view_hist_depth], 0
+    call view_load_home
+    test eax, eax
+    jz .fail
+    jmp .loaded
+.have_url:
     mov dword [view_hist_depth], 0
     call view_load
     test eax, eax
     jz .fail
+.loaded:
     call view_draw
     call view_run
     ; ---- 退出:清屏、恢复颜色和 ANSI 开关 ----

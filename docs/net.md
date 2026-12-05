@@ -295,6 +295,14 @@ The test also goes through QEMU `guestfwd`: `10.0.2.100:8080` is forwarded to
 `<ul>`/`<pre>`/`<hr>`/`<img>`; the assertions check that the rendered text is
 correct, shows `[image]`, and contains no `<script>` content.
 
+
+Built-in home page: running `browse` / `view` without an argument renders the
+**built-in default home page**. Its content comes from the repository root file
+`mainpage.html`, converted to `build/mainpage.inc` at build time by
+`tools/embed_html.py` and embedded into the kernel (`kernel/homepage.asm`). The
+Google/Bing links on it can be opened by pressing Enter; `view`'s status bar shows
+`about:home`.
+
 ## Mechanism #10: link collection + `links` / `follow` + HTTP 302 redirects
 
 Being able to *look at one page* is not quite a browser; following links is. This

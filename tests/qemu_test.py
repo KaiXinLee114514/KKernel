@@ -1481,6 +1481,21 @@ def main() -> int:
             results.append(("view:表单/输入法用例退出后 shell 正常",
                             has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
 
+            # ---- 内置主页(mainpage.html) ----
+            net_run("browse", 4.0)
+            results.append(("browse:不带参数渲染内置主页",
+                            wait_has("KKernel browser Main page") and has("Across the Great Wall"),
+                            "KKernel browser Main page / Across the Great Wall"))
+            net_run("view", 4.0)
+            results.append(("view:不带参数打开内置主页(about:home,含 2 个链接)",
+                            wait_has("about:home") and has("link 1/2"),
+                            "link 1/2 about:home"))
+            mon.sendkey("q")
+            time.sleep(2.0)
+            net_run("net", 2.0)
+            results.append(("home:主页用例之后 shell 正常",
+                            has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
+
             # ---- M11:HTTPS/TLS(BearSSL C 模块) ----
             net_run("tls", 4.0)
             results.append(("tls:C 模块加载并打印大小",

@@ -3879,6 +3879,7 @@ http_location:
 http_visit:
     pushad
     mov dword [http_redirects], 0
+    mov dword [http_home_mode], 0
 .vloop:
     ; ---- 解析主机(数字 IP 或 DNS)----
     mov esi, http_host
@@ -4070,7 +4071,15 @@ cmd_browse:
     je .absent
     mov esi, [cmd_arg]
     cmp byte [esi], 0
-    je .usage
+    jne .have_url
+    ; 不带参数 = 打开内置默认主页(mainpage.html,构建时嵌入)
+    mov esi, http_msg_home
+    call term_print
+    mov dword [http_home_mode], 1
+    call home_render
+    popad
+    ret
+.have_url:
     call http_parse
     test eax, eax
     jz .usage
@@ -4817,6 +4826,8 @@ http_msg_resolve  db 'browse: resolving ', 0
 http_msg_resolved db 'browse: resolved -> ', 0
 http_msg_img      db '[image]', 0
 http_msg_usage    db 'usage: browse <host|ip>[:port][/path]', 10, 0
+http_msg_home     db 'browse: about:home (built-in mainpage)', 10, 0
+http_home_mode    dd 0
 http_t_a         db 'a', 0
 http_msg_loc     db 'location:', 0
 http_abs_prefix  db 'http://', 0
