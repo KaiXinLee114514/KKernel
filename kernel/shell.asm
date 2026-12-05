@@ -1313,6 +1313,27 @@ cmd_gnumeme:
     test eax, eax
     jnz .sysd
 
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_icantcompile
+    call str_eq
+    test eax, eax
+    jnz .icantcompile
+
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_linuxdist
+    call str_eq
+    test eax, eax
+    jnz .linuxdist
+
+    mov esi, [cmd_arg]
+    mov ecx, [gm_len]
+    mov edx, gm_w_myarchdead
+    call str_eq
+    test eax, eax
+    jnz .myarchdead
+
 .usage:
     mov esi, msg_gm_usage
     call term_print
@@ -1357,6 +1378,28 @@ cmd_gnumeme:
 
 .sysd:
     mov esi, msg_gm_sysd
+    call term_print
+    popad
+    ret
+
+.icantcompile:
+    mov esi, msg_gm_icant
+    call term_print
+    popad
+    ret
+
+.linuxdist:
+    mov esi, msg_gm_distros
+    call term_print
+    popad
+    ret
+
+.myarchdead:
+    mov esi, msg_gm_arch_p1
+    call term_print
+    mov ecx, TICK_HZ
+    call pit_wait_ticks
+    mov esi, msg_gm_arch_p2
     call term_print
     popad
     ret
@@ -5422,7 +5465,8 @@ gm_w_minixisshit db 'minixisshit', 0
 gm_w_fuckyousysd db 'fuckyousysd', 0
 
 msg_gm_usage db 'gnumeme: hidden easter eggs (not in help, on purpose)', 10,
-             db '  emacsos | hurd | attwarning | minixisshit | fuckyousysd', 10, 0
+             db '  emacsos | hurd | attwarning | minixisshit | fuckyousysd', 10,
+             db '  icantcompile | linuxdist | myarchdead', 10, 0
 
 msg_gm_emacsos db 27, '[36m', 10
     db '  _____ __  __    _    ____  ____  ', 10
@@ -5465,6 +5509,34 @@ msg_gm_sysd db 27, '[1;31m', 'Systemd is NOT KISS at ALL!', 27, '[0m', 10
     db 'systemd: reached target BlameUsers.service in 1.2s', 10
     db 'systemd: 214 services started before your login shell', 10
     db 'systemd: reboot is not a command, it is a lifestyle', 10, 0
+
+
+gm_w_icantcompile db 'icantcompile', 0
+gm_w_linuxdist    db 'linuxdist', 0
+gm_w_myarchdead   db 'myarchdead', 0
+
+msg_gm_icant db '$ gcc hello.c -o hello', 10
+    db "hello.c:1:10: ", 27, '[1;31m', 'fatal error', 27, '[0m', ': windows.h: No such file or directory', 10
+    db ' #include <windows.h>', 10
+    db '          ^~~~~~~~~~~', 10
+    db 'compilation terminated.', 10
+    db 'hint: this is not Windows. That is the whole point.', 10, 0
+
+msg_gm_distros db 'Linux distro tier list:', 10
+    db 27, '[1;36m', '  Noob              ', 27, '[0m', ': Ubuntu, Mint', 10
+    db 27, '[1;33m', '  Old guy           ', 27, '[0m', ': Debian, Fedora, Red Hat', 10
+    db 27, '[1;35m', '  Unknown Meme Joker', 27, '[0m', ': !!! I USE ARCH BTW !!! (NOT SYSTEMD)', 10, 0
+
+msg_gm_arch_p1 db '$ sudo pacman -Syu', 10
+    db "[sudo] Admin's password: ********", 10
+    db ':: Synchronising package databases...', 10
+    db ':: Starting full system upgrade...', 10, 10
+    db 27, '[1;31m', '*** KERNEL PANIC ***', 27, '[0m', 10
+    db 'Kernel panic - not syncing: Attempted to kill init!', 10
+    db 'CPU: 0 PID: 1 Comm: pacman Not tainted 6.9.0-arch1-1', 10, 0
+
+msg_gm_arch_p2 db 10, 'grub> ', 10
+    db '( that is how Arch does updates )', 10, 0
 
 msg_help db \
     'help          show this list', 10, \
