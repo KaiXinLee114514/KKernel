@@ -5528,8 +5528,8 @@ msg_gm_distros db 'Linux distro tier list:', 10
     db 27, '[1;35m', '  Unknown Meme Joker', 27, '[0m', ': !!! I USE ARCH BTW !!! (NOT SYSTEMD)', 10, 0
 
 msg_gm_arch_p1 db '$ sudo pacman -Syu', 10
-    db "[sudo] Admin's password: ********", 10
-    db ':: Synchronising package databases...', 10
+    db "[sudo] Admin's password: ", 10
+    db ':: Synchronizing package databases...', 10
     db ':: Starting full system upgrade...', 10, 10
     db 27, '[1;31m', '*** KERNEL PANIC ***', 27, '[0m', 10
     db 'Kernel panic - not syncing: Attempted to kill init!', 10
