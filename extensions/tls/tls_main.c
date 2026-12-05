@@ -42,11 +42,21 @@ static unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
 /* ---- 传输层：走内核服务表的 TCP ---- */
 static int low_read(void *ctx, unsigned char *buf, size_t len) {
     struct tls_services *sv = ctx;
-    int n = sv->tcp_recv(buf, (uint32_t)len);
-    if (n <= 0) {
-        return -1;   /* 关闭或超时：给 io 层一个错误，外层按结束处理 */
+    /* 内核 tcp_recv 语义:>0=数据, 0=对端关闭, -1=本拍没数据(超时)。
+       超时不是 EOF —— 继续等;否则 BearSSL 会把引擎置成 IO 错误后关掉。 */
+    int retries = 0;
+    for (;;) {
+        int n = sv->tcp_recv(buf, (uint32_t)len);
+        if (n > 0) {
+            return n;
+        }
+        if (n == 0) {
+            return -1;   /* 对端关闭 */
+        }
+        if (++retries >= 40) {
+            return -1;   /* 连续 40 拍没数据,认输 */
+        }
     }
-    return n;
 }
 
 static int low_write(void *ctx, const unsigned char *buf, size_t len) {

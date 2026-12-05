@@ -2910,6 +2910,17 @@ http_build_request:
     call http_append
     mov esi, http_msg_crlf
     call http_append
+    ; ---- 照 w3m 的请求头来:Accept / Accept-Encoding: identity /
+    ;      User-Agent / Accept-Language。不少站(比如 Bing)看到裸请求
+    ;      会回另一套编码/精简页面;带上这套头就是普通文本浏览器待遇。----
+    mov esi, http_msg_accept
+    call http_append
+    mov esi, http_msg_accept_enc
+    call http_append
+    mov esi, http_msg_ua
+    call http_append
+    mov esi, http_msg_accept_lang
+    call http_append
     mov esi, http_msg_connclose
     call http_append
     mov esi, http_msg_crlf
@@ -4841,6 +4852,10 @@ http_msg_http10   db ' HTTP/1.0', 13, 10, 0
 http_msg_host     db 'Host: ', 0
 http_msg_crlf     db 13, 10, 0
 http_msg_connclose db 'Connection: close', 0
+http_msg_accept   db 'Accept: text/html, text/plain, text/*', 13, 10, 0
+http_msg_accept_enc db 'Accept-Encoding: identity', 13, 10, 0
+http_msg_ua       db 'User-Agent: w3m/0.5.3', 13, 10, 0
+http_msg_accept_lang db 'Accept-Language: zh-CN,zh;q=0.9,en;q=0.8', 13, 10, 0
 http_msg_get2     db 'browse: GET ', 0
 http_msg_from     db ' from ', 0
 http_msg_conn     db 'browse: connected, waiting for response...', 10, 0

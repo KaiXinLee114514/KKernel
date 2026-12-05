@@ -236,7 +236,10 @@ tcp: closed
    就直接 `net_parse_ip`,否则 `net_dns_lookup`;缺省端口 80、缺省路径 `/`。
    (为了 QEMU monitor 自动测试方便,端口也可以用空格分隔:`browse 10.0.2.100 8080`。)
 2. TCP 连接到 host:port,发一个 HTTP/1.0 请求:
-   `GET <path> HTTP/1.0\r\nHost: <host>\r\nConnection: close\r\n\r\n`
+   `GET <path> HTTP/1.0\r\nHost: <host>\r\n` 加 w3m 风格的
+   `Accept: text/html, text/plain, text/*` / `Accept-Encoding: identity` /
+   `User-Agent: w3m/0.5.3` / `Accept-Language: zh-CN,...`，最后
+   `Connection: close\r\n\r\n`（裸请求会让 Bing 这类站回另一套页面）
 3. 收响应直到对方发 FIN;跳过响应头(找第一个空行),只把 body 交给渲染器。
 4. 渲染器是一个很小的状态机:
    - 标签外的文本 → 逐字符输出,连续空白折叠成一个空格;

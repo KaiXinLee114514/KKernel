@@ -261,7 +261,11 @@ forwarded to `tests/guestfwd_http.py` on the host, so the suite needs no interne
    (For the QEMU monitor test the port may also be separated by a space:
    `browse 10.0.2.100 8080`.)
 2. open a TCP connection and send an HTTP/1.0 request:
-   `GET <path> HTTP/1.0\r\nHost: <host>\r\nConnection: close\r\n\r\n`
+   `GET <path> HTTP/1.0\r\nHost: <host>\r\n` plus w3m-style
+   `Accept: text/html, text/plain, text/*`, `Accept-Encoding: identity`,
+   `User-Agent: w3m/0.5.3` and `Accept-Language: zh-CN,...`, then
+   `Connection: close\r\n\r\n` (bare requests make sites like Bing return
+   a different page variant)
 3. receive until the peer sends FIN; skip the response headers (the first blank line)
    and hand the body to the renderer.
 4. the renderer is a small state machine:
