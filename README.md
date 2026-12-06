@@ -160,7 +160,7 @@ docs/        architecture, pitfalls, shell commands, subsystem docs
 | [docs/encoding.md](docs/encoding.md) | UTF-8, fonts, pinyin input method |
 | [docs/programs.md](docs/programs.md) | user programs (SDK) and the int 0x30 API |
 | [docs/pci.md](docs/pci.md) | PCI bus enumeration |
-| [docs/net.md](docs/net.md) | networking, part 1: Intel e1000 driver + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP + an interactive text browser (forms/IME) + HTTPS (BearSSL C module) |
+| [docs/net.md](docs/net.md) | networking, part 1: Intel e1000 driver + ARP + IPv4/ICMP + UDP/DHCP/DNS + TCP + an interactive text browser (forms/IME) + HTTPS with full certificate validation (BearSSL C module) |
 | [docs/usb-disk.md](docs/usb-disk.md) | USB mass storage (read-write + FAT16/FAT32 mounting) |
 | [docs/pipes.md](docs/pipes.md) | sequential pipe implementation |
 | [docs/devices.md](docs/devices.md) | the `/DEV` device layer |
@@ -175,7 +175,7 @@ docs/        architecture, pitfalls, shell commands, subsystem docs
 
 - **Single user, no account/permission system**: the only isolation is ring 3; FAT has no permission bits. (Now we have it — too lazy to update the docs, just added a few lines. Anyway now we have it: Super=root=SYSTEM is the highest account, password root, and I don't know the rest.)
 - **No fork/exec/signals**: programs are started by the shell and return to the shell on exit; **memory-level fork + copy-on-write (CoW) is not implemented yet** and belongs to the Phase 3 roadmap (note: the CoW in the KiFS filesystem is copy-on-write of file data blocks — a different thing). (Actually we have it now.)
-- **Networking is one minimal path**: polled e1000 driver + ARP + IPv4/ICMP + UDP/DHCP/DNS + a single-connection TCP client + `browse`/`view` text browser (forms, pinyin IME, link navigation, 302 redirects) + HTTPS via a BearSSL C module (certificate chain not validated yet; 16 KiB plaintext cap). No IRQs, no TCP retransmission/window management; see [docs/net.md](docs/net.md).
+- **Networking is one minimal path**: polled e1000 driver + ARP + IPv4/ICMP + UDP/DHCP/DNS + a single-connection TCP client + `browse`/`view` text browser (forms, pinyin IME, link navigation, 302 redirects) + HTTPS via a BearSSL C module (since M12: CA chain + host name + expiry validated against 148 built-in trust anchors; 128 KiB plaintext buffer). No IRQs, no TCP retransmission/window management; see [docs/net.md](docs/net.md).
 - **USB controllers support only UHCI (full speed 12 Mbps)**: USB2.0 high speed (EHCI) / USB3 (xHCI) not implemented yet. Mass storage supports read-write + FAT16/FAT32 mounting; hot-plug is not supported, and the first USB device must be a disk (when a usb-kbd is plugged in it can be used as a keyboard).
 - **Single core**: no SMP; the graphical terminal refreshes per pixel, unsuitable for high-frame-rate action games.
 - Limited real-hardware compatibility (mostly validated in QEMU); see [docs/known-issues.md](docs/known-issues.md) for the detailed list. (Really don't have that much money to buy new devices for experiments!)

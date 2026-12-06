@@ -334,7 +334,8 @@ pinyin:
 # ---------------------------------------------------------------------------
 TLSBIN := $(BUILD)/TLS.BIN
 TLS_SRCS := extensions/tls/build.sh extensions/tls/crt0.S extensions/tls/kk_libc.c \
-            extensions/tls/tls_main.c extensions/tls/link.ld \
+            extensions/tls/tls_main.c extensions/tls/ca_anchors.c \
+            extensions/tls/gen_ca_anchors.py extensions/tls/link.ld \
             $(wildcard extensions/tls/kkinc/*.h) $(wildcard extensions/tls/kkinc/sys/*.h)
 
 $(TLSBIN): $(TLS_SRCS) | $(BUILD)

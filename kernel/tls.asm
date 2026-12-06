@@ -38,6 +38,8 @@ tls_services:
     dd tls_svc_tcp_connect
     dd tls_svc_tcp_send
     dd tls_svc_tcp_recv
+    dd tls_svc_time_ymd
+    dd tls_svc_time_hms
 
 tls_bin_name    db 'BIN/TLS.BIN', 0
 tls_msg_loader  db 'tls: C module loaded, ', 0
@@ -212,6 +214,53 @@ tls_svc_tcp_recv:
     popad
     mov eax, [tls_svc_ret]
     pop ebp
+    ret
+
+; uint32 tls_svc_time_ymd(void) —— (年<<16)|(月<<8)|日; 0 = RTC 不可用
+; 注意:popad 会连 eax 一起恢复,所以返回值先存 tls_svc_ret,popad 之后再取。
+tls_svc_time_ymd:
+    pushad
+    call rtc_get
+    cmp byte [rtc_sane], 0
+    je .bad
+    mov edx, [rtc_year]                ; 四位年
+    shl edx, 16
+    movzx ecx, byte [rtc_mon]
+    shl ecx, 8
+    movzx eax, byte [rtc_day]
+    or ecx, eax
+    or edx, ecx
+    mov [tls_svc_ret], edx
+    popad
+    mov eax, [tls_svc_ret]
+    ret
+.bad:
+    mov dword [tls_svc_ret], 0
+    popad
+    mov eax, [tls_svc_ret]
+    ret
+
+; uint32 tls_svc_time_hms(void) —— (时<<16)|(分<<8)|秒; 0 = RTC 不可用
+tls_svc_time_hms:
+    pushad
+    call rtc_get
+    cmp byte [rtc_sane], 0
+    je .bad
+    movzx eax, byte [rtc_hour]
+    shl eax, 16
+    movzx ecx, byte [rtc_min]
+    shl ecx, 8
+    or eax, ecx
+    movzx ecx, byte [rtc_sec]
+    or eax, ecx
+    mov [tls_svc_ret], eax
+    popad
+    mov eax, [tls_svc_ret]
+    ret
+.bad:
+    mov dword [tls_svc_ret], 0
+    popad
+    mov eax, [tls_svc_ret]
     ret
 
 ; ---------------------------------------------------------------------------

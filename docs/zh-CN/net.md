@@ -408,7 +408,7 @@ Tab/左右键在链接之间跳、回车打开、`u` 后退、`q` 退出。实�
 ## 机制 #14:HTTPS/TLS(BearSSL C 模块)
 
 浏览器最后一块硬骨头是 HTTPS。TLS 不是手写汇编能搞定的东西,所以这一版把
-**TLS 实现成一个 C 模块**,由内核加载后直接调用:
+**TLS 实现成一个 C 模块**,由内核加载后直接调用(M11);M12 又把证书链验证补全:
 
 ```
 FAT16 磁盘  BIN/TLS.BIN  (BearSSL, ~100 KiB)
@@ -434,10 +434,15 @@ C 模块内:  br_ssl_client_init_full → 自定义 x509(只解析证书取公�
 - 内核侧 `https://` scheme:`http_parse` 识别 scheme 并设默认端口 443;
   `http_visit` 遇到 https 走 `tls_https_fetch`,把模块返回的明文当作响应体,
   后面的 body 定位/重定向/渲染/表单逻辑完全复用。
-- 证书:**只解析、不验证信任链**——用 BearSSL 公开的 `br_x509_decoder`
-  解出证书 DER 里的服务器公钥(握手验证 ServerKeyExchange 签名需要它),
-  跳过信任锚/CA/有效期检查。这是 MVP 的安全让步,**不能用于敏感数据**;
-  后续可以换 `br_x509_minimal` + 内置 CA 信任锚。
+- 证书:**完整验证(M12)**——`br_ssl_client_init_full` 挂上 BearSSL 的
+  `br_x509_minimal`,信任锚在构建时由 `extensions/tls/gen_ca_anchors.py`
+  解析 `/etc/ssl/certs/ca-certificates.crt` 生成(148 个根,纯标准库,
+  生成 `ca_anchors.c`,模块里约 68 KiB):建链到受信根、校验签名与 CA 标志、
+  URL 里的主机名必须匹配证书 dNSName、有效期对着内核 RTC 校验
+  (`time_ymd`/`time_hms` 服务回调;RTC 不可用时退回 2025-01-01 并打警告)。
+  失败会打印人能看懂的原因(`[x509] certificate expired or not yet valid`/
+  `does not match the host name`/`chain is not trusted (unknown CA)`)。
+  仍缺:CRL/OCSP 吊销检查与中间证书缓存——目前是纯离线校验。
 - 明文写**独立的 pmem 缓冲**(32 页 = 128 KiB):BearSSL 读网络时内核也在用
   `tcp_rx_buf` 当密文暂存区,两者不能共用一块内存;抓完后再拷进 `tcp_rx_buf`
   交给上层解析。读取按 PIT 计时超时(单次最多 5 秒、连续 12 次没数据才放弃),
@@ -559,7 +564,7 @@ make test-net
 `u` 回表单页、Shift 切中文后敲 `zhong`(拼音回显)、空格出候选(pick 提示)、
 按 `1` 上屏(拼音回显消失)、回车提交(状态栏 URL 里 `q=%E4%B8%AD` 且结果页
 正常)、`q` 退出后 shell 的 `net` 命令仍可用。还断言内置主页(`browse`/`view`
-无参数 → about:home)和 256 KiB 大接收缓冲(`net` 输出 `cap 262144`)。共 **54 项**。
+无参数 → about:home)和 256 KiB 大接收缓冲(`net` 输出 `cap 262144`)。共 **58 项**。
 
 - **ARP 只能解析"下一跳",不能解析最终目的 IP**:发送给外网地址时,如果直接对
   目的 IP 发 ARP 请求,没人会应答,帧根本发不出去(症状:网关 `10.0.2.2`、guestfwd
@@ -587,8 +592,8 @@ make test-net
   真实网络丢包时会卡住)——这也是下一步要补的。
 - `browse` 只是"文本浏览器内核":支持 HTTP/1.0 + 单页渲染 + 链接收集/`follow` +
   302 重定向,但没有历史回退、代理/认证、Cookie、表单、CSS 布局、图片解码;
-  HTTPS 已支持(见机制 #14,但**不验证证书链**,演示用);它的定位是证明
-  "TCP/IP 栈能撑起真实应用"。
+  HTTPS 已支持(见机制 #14,自 M12 起会校验 CA 链、主机名与有效期);它的
+  定位是证明"TCP/IP 栈能撑起真实应用"。
 - `view` 是自研的**交互式**浏览器:全屏重画 + 滚动 + 链接选中/打开/后退,
   并支持表单输入框(GET 提交)与行编辑/拼音输入法;但仍然没有真 `curses`/
   termcap 库、没有历史前进、没有表格对齐、表单只支持 GET(没有 POST/多选/
@@ -611,8 +616,10 @@ make test-net
 10. ~~表单输入框 + GET 提交~~(M9 已完成,见上文机制 #12);
 11. ~~输入框光标编辑 + 拼音输入法~~(M10 已完成,见上文机制 #13);
 12. ~~HTTPS/TLS:BearSSL C 模块 + `https://` scheme~~(M11 已完成,见上文机制 #14;
-    证书链未验证是已知限制;明文缓冲已扩到 256 KiB pmem 大缓冲);
-13. 之后的增强方向:证书链真验证(br_x509_minimal + 内置 CA)、Bing 结果页
+    明文缓冲已扩到 256 KiB pmem 大缓冲);
+13. ~~证书链真验证~~(M12 已完成:`br_x509_minimal` + 148 个内置信任锚 +
+    主机名 + 对 RTC 的有效期校验,见上文机制 #14);
+14. 之后的增强方向:Bing 结果页
    的排版/翻页体验、TCP 重传/超时/滑动窗口、DNS 缓存、浏览器前进历史、
    POST 表单、表格对齐,再评估把更完整的浏览器(lynx/links 的一部分,
    或 w3m 的渲染核心)移植进来。

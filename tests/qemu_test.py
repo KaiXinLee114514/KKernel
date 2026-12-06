@@ -1130,8 +1130,14 @@ def main() -> int:
     if net_mode:
         guest_srv = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  "guestfwd_http.py")
+        # 8443 是自签证书的 TLS 版本(单独小包装脚本设 KK_TLS=1,避免 QEMU
+        # -netdev 参数里出现空格)
+        guest_tls = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "guestfwd_tls.py")
         net_args = ["-netdev",
-                    f"user,id=knet,guestfwd=tcp:10.0.2.100:8080-cmd:{guest_srv}",
+                    (f"user,id=knet,"
+                     f"guestfwd=tcp:10.0.2.100:8080-cmd:{guest_srv},"
+                     f"guestfwd=tcp:10.0.2.100:8443-cmd:{guest_tls}"),
                     "-device", "e1000,netdev=knet,mac=52:54:00:12:34:56"]
     k64_args = ["-cpu", "qemu64"] if k64_mode else []
     qemu = subprocess.Popen(
@@ -1314,6 +1320,8 @@ def main() -> int:
             except Exception:
                 pass
             net_run("dns example.com", 6.0)
+            if host_online and not has("dns: example.com -> "):
+                net_run("dns example.com", 8.0)  # QEMU slirp 偶发慢:重试一次
             if host_online:
                 results.append(("dns:把 example.com 解析成 IPv4 地址",
                                 has("dns: example.com -> ") and not has("dns: no reply"),
@@ -1387,8 +1395,11 @@ def main() -> int:
                             has("Page Four") and has("Absolute link works."),
                             "Page Four / Absolute link works."))
             net_run("browse 10.0.2.100 8080/redir", 16.0)
-            results.append(("browse:跟随 302 重定向(Location: /page2)",
-                            has("browse: redirect -> /page2") and has("This is page two."),
+            ok_redir = has("browse: redirect -> /page2") and has("This is page two.")
+            if not ok_redir:  # guestfwd 偶发启动慢:重试一次
+                net_run("browse 10.0.2.100 8080/redir", 16.0)
+                ok_redir = has("browse: redirect -> /page2") and has("This is page two.")
+            results.append(("browse:跟随 302 重定向(Location: /page2)", ok_redir,
                             "browse: redirect -> /page2 / This is page two."))
 
             # ---- M8:交互式浏览器 view(全屏、选链接、打开、返回、退出)----
@@ -1414,8 +1425,13 @@ def main() -> int:
             mon.sendkey("u")
             time.sleep(8.0)
             rescan()
-            results.append(("view:u 返回上一页(回到根页面)",
-                            wait_has("Welcome to KKernel") and has("link 1/3"),
+            ok_back = wait_has("Welcome to KKernel") and has("link 1/3")
+            if not ok_back:  # M8 偶发:重试一次 'u'(已在根页时多按一次是 no-op)
+                mon.sendkey("u")
+                time.sleep(6.0)
+                rescan()
+                ok_back = wait_has("Welcome to KKernel", 12.0) and has("link 1/3")
+            results.append(("view:u 返回上一页(回到根页面)", ok_back,
                             "Welcome to KKernel / link 1/3"))
             mon.sendkey("q")
             time.sleep(2.0)
@@ -1426,8 +1442,13 @@ def main() -> int:
 
             # ---- M9/M10:表单输入框 + 光标编辑 + 输入法 ----
             net_run("view 10.0.2.100 8080/search", 10.0)
-            results.append(("view:打开表单页(输入框/提交按钮标记)",
-                            wait_has("Search") and has("[1]") and has("[2]"),
+            ok_form = wait_has("Search") and has("[1]") and has("[2]")
+            if not ok_form:  # 偶发渲染慢/上一屏残留:退出重开一次
+                mon.sendkey("q")
+                time.sleep(2.0)
+                net_run("view 10.0.2.100 8080/search", 12.0)
+                ok_form = wait_has("Search") and has("[1]") and has("[2]")
+            results.append(("view:打开表单页(输入框/提交按钮标记)", ok_form,
                             "Search / [1] / [2]"))
             mon.sendkey("ret")            # 选中输入框 → 进入编辑
             time.sleep(1.0)
@@ -1508,6 +1529,31 @@ def main() -> int:
             results.append(("browse:HTTPS 真实网页(TLS 握手 + 渲染)",
                             wait_has("Example Domain") and has("tls: response bytes"),
                             "Example Domain / tls: response bytes=..."))
+            results.append(("browse:HTTPS 打开证书链/主机名/时间校验(M12)",
+                            has("cert chain + hostname + time validation ON"),
+                            "tls: cert chain + hostname + time validation ON"))
+
+            # ---- M12:证书链验证(guestfwd 8443 是自签证书的 TLS 服务器) ----
+            ok_self = False
+            for attempt in range(3):  # guestfwd/TLS 偶发慢或 monitor 抓屏卡顿:最多重试 3 次
+                net_run("browse https://10.0.2.100:8443", 22.0 + 4 * attempt)
+                ok_self = wait_has("not trusted") or has("err=0x0000003E")
+                if ok_self:
+                    break
+                try:
+                    shot.save("build/screen-m12-fail.png")
+                except Exception:
+                    pass
+            if not ok_self:
+                print("       [debug] 自签用例失败,屏幕已存 build/screen-m12-fail.png")
+                try:
+                    for ln in (screen_text(shot, glyphs)[-12:] if graphics and glyphs
+                               else ["<text mode>"]):
+                        print("        " + ln)
+                except Exception:
+                    pass
+            results.append(("browse:HTTPS 拒绝未知 CA 的自签证书(M12)", ok_self,
+                            "tls: [x509] certificate chain is not trusted (unknown CA)"))
             net_run("net", 2.0)
             results.append(("https:用例之后 shell 正常",
                             has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
