@@ -1215,6 +1215,15 @@ def main() -> int:
                 time.sleep(0.3)
             return False
 
+        def rows_now() -> list:
+            """把当前屏幕读成文本行(图形模式用 screen_text 认 ASCII;文本模式直接读)"""
+            if not graphics:
+                return mon.screen()
+            return screen_text(shot, glyphs)
+
+        def row_of(needle: str, rws: list) -> int:
+            return next((i for i, r in enumerate(rws) if needle in r), -1)
+
         def auto_login_root(timeout: float = 15.0) -> bool:
             """硬盘模式开机后自动用 root/root 登录,给后面的用例铺路。
 
@@ -1363,6 +1372,20 @@ def main() -> int:
                             "item one / item two / [image]"))
             results.append(("browse:<script> 内容被跳过",
                             not has("var secret"), "不应出现 var secret"))
+            results.append(("browse:<title> 文本不进正文",
+                            not has("Hidden Title Text"),
+                            "不应出现 Hidden Title Text(标题只属于窗口标题)"))
+            rescan()
+            rws = rows_now()
+            row_br_a = row_of("BR before", rws)
+            row_br_b = row_of("BR after", rws)
+            results.append(("browse:<br> 强制换行",
+                            row_br_a >= 0 and row_br_b == row_br_a + 1,
+                            "BR before / BR after 分两行"))
+            row_center = row_of("CENTERED", rws)
+            results.append(("browse:<center> 作为块级标签独占一行",
+                            row_center >= 0 and rws[row_center].strip() == "CENTERED",
+                            "CENTERED 独占一行"))
             results.append(("browse:完成后关闭连接",
                             has("browse: done (connection closed)"),
                             "browse: done (connection closed)"))
@@ -1401,6 +1424,18 @@ def main() -> int:
                 ok_redir = has("browse: redirect -> /page2") and has("This is page two.")
             results.append(("browse:跟随 302 重定向(Location: /page2)", ok_redir,
                             "browse: redirect -> /page2 / This is page two."))
+
+            # ---- M13:CJK 双宽折行 + <title> 隐藏(中文页)----
+            net_run("browse 10.0.2.100 8080/cjk", 10.0)
+            rescan()
+            rws = rows_now()
+            cjk_rows = [r for r in rws if r.count("?") >= 20]
+            results.append(("cjk:汉字按双宽计数并折行(多于 39 字折两行,每行 ≤78 格)",
+                            len(cjk_rows) >= 2 and all(len(r) <= 78 for r in cjk_rows),
+                            "64 个汉字 → 两行(78 格 + 50 格)"))
+            results.append(("cjk:<title> 在中文页同样不进正文",
+                            not has("hidden cjk title"),
+                            "不应出现 hidden cjk title"))
 
             # ---- M8:交互式浏览器 view(全屏、选链接、打开、返回、退出)----
             net_run("view 10.0.2.100 8080", 12.0)
@@ -1525,10 +1560,22 @@ def main() -> int:
             results.append(("tls:C 模块加载并打印大小",
                             has("tls: C module loaded") and has("bytes"),
                             "tls: C module loaded, N bytes"))
-            net_run("browse https://example.com", 32.0)
-            results.append(("browse:HTTPS 真实网页(TLS 握手 + 渲染)",
-                            wait_has("Example Domain") and has("tls: response bytes"),
-                            "Example Domain / tls: response bytes=..."))
+            ok_example = False
+            for attempt in range(2):  # 外网偶发抖动:失败重试一次
+                net_run("browse https://example.com", 40.0)
+                ok_example = wait_has("This domain is for use in documentation examples", 8.0) and has("tls: response bytes")
+                if ok_example:
+                    break
+                try:
+                    shot.save("build/screen-m11-fail.png")
+                    if graphics and glyphs:
+                        print("       [debug] M11 失败屏幕尾部:")
+                        for ln in screen_text(shot, glyphs)[-12:]:
+                            print("        " + ln)
+                except Exception:
+                    pass
+            results.append(("browse:HTTPS 真实网页(TLS 握手 + 渲染)", ok_example,
+                            "This domain is for use in documentation examples / tls: response bytes=..."))
             results.append(("browse:HTTPS 打开证书链/主机名/时间校验(M12)",
                             has("cert chain + hostname + time validation ON"),
                             "tls: cert chain + hostname + time validation ON"))
@@ -1554,6 +1601,30 @@ def main() -> int:
                     pass
             results.append(("browse:HTTPS 拒绝未知 CA 的自签证书(M12)", ok_self,
                             "tls: [x509] certificate chain is not trusted (unknown CA)"))
+
+            # ---- M12.5:unsafe 模式(insecure on = 跳过证书验证) ----
+            net_run("insecure", 2.0)
+            results.append(("insecure:默认状态显示 OFF(校验证书)", has("insecure: OFF"),
+                            "insecure: OFF (HTTPS certificates are verified)"))
+            net_run("insecure on", 2.0)
+            results.append(("insecure:开启 unsafe 模式", has("unsafe mode ON"),
+                            "insecure: unsafe mode ON (HTTPS certificate validation disabled)"))
+            ok_unsafe = False
+            for attempt in range(2):  # guestfwd/TLS 偶发慢:重试一次
+                net_run("browse https://10.0.2.100:8443", 22.0 + 4 * attempt)
+                # 长会话里 INSECURE MODE 那行可能已滚出屏幕,以页面内容为准
+                ok_unsafe = has("Welcome to KKernel") and has("Hello & welcome to the text browser.")
+                if ok_unsafe:
+                    break
+                try:
+                    shot.save("build/screen-unsafe-fail.png")
+                except Exception:
+                    pass
+            results.append(("browse:unsafe 模式接受自签证书并渲染", ok_unsafe,
+                            "Welcome to KKernel (self-signed cert accepted in unsafe mode)"))
+            net_run("insecure off", 2.0)
+            results.append(("insecure:恢复完整证书校验", has("unsafe mode OFF"),
+                            "insecure: unsafe mode OFF (HTTPS certificate validation enabled)"))
             net_run("net", 2.0)
             results.append(("https:用例之后 shell 正常",
                             has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))

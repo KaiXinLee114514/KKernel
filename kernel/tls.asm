@@ -13,6 +13,7 @@ TLS_RESERVE_SIZE equ 0x00080000         ; 预留 512 KiB 给模块(& 它的静�
 
 tls_loaded      dd 0
 tls_size        dd 0
+tls_insecure    dd 0                    ; 1 = unsafe 模式(HTTPS 不校验证书)
 tls_saved_dir   dd 0
 tls_plain_cap   dd 0
 tls_plain_len   dd 0
@@ -30,6 +31,7 @@ tls_req:
     dd 0                    ; +20 out
     dd 0                    ; +24 out_cap
     dd 0                    ; +28 ip
+    dd 0                    ; +32 flags (bit0=1: 跳过证书验证)
 
 tls_services:
     dd tls_svc_print
@@ -298,6 +300,9 @@ tls_https_fetch:
     mov [tls_req + 24], eax              ; out_cap = 缓冲容量 - 1
     mov eax, [http_ip]
     mov [tls_req + 28], eax
+    mov eax, [tls_insecure]
+    and eax, 1
+    mov [tls_req + 32], eax
     ; 调模块
     mov esi, tls_msg_fetch
     call term_print
@@ -374,3 +379,69 @@ cmd_tls:
     call term_putc
 .done:
     ret
+
+; ---------------------------------------------------------------------------
+;  cmd_insecure: shell 命令 insecure [on|off]
+;    on  = HTTPS 跳过证书验证(unsafe, 仅调试用); off = 恢复完整校验
+; ---------------------------------------------------------------------------
+cmd_insecure:
+    pushad
+    mov esi, [cmd_arg]
+    cmp byte [esi], 0
+    je .show
+    mov al, [esi]
+    or al, 0x20
+    cmp al, 'o'
+    jne .bad
+    mov al, [esi + 1]
+    or al, 0x20
+    cmp al, 'f'
+    je .off_check
+    cmp al, 'n'
+    jne .bad
+    ; "on"
+    cmp byte [esi + 2], 0
+    je .on
+    cmp byte [esi + 2], ' '
+    je .on
+    jmp .bad
+.off_check:
+    cmp byte [esi + 2], 'f'
+    jne .bad
+    cmp byte [esi + 3], 0
+    je .off
+    cmp byte [esi + 3], ' '
+    je .off
+    jmp .bad
+.on:
+    mov dword [tls_insecure], 1
+    mov esi, msg_inc_switch_on
+    call term_print
+    jmp .done
+.off:
+    mov dword [tls_insecure], 0
+    mov esi, msg_inc_switch_off
+    call term_print
+    jmp .done
+.show:
+    cmp dword [tls_insecure], 0
+    jne .show_on
+    mov esi, msg_inc_status_off
+    call term_print
+    jmp .done
+.show_on:
+    mov esi, msg_inc_status_on
+    call term_print
+    jmp .done
+.bad:
+    mov esi, msg_inc_usage
+    call term_print
+.done:
+    popad
+    ret
+
+msg_inc_switch_on  db 'insecure: unsafe mode ON (HTTPS certificate validation disabled)', 10, 0
+msg_inc_switch_off db 'insecure: unsafe mode OFF (HTTPS certificate validation enabled)', 10, 0
+msg_inc_status_on  db 'insecure: ON (unsafe - HTTPS certificates are NOT checked)', 10, 0
+msg_inc_status_off db 'insecure: OFF (HTTPS certificates are verified)', 10, 0
+msg_inc_usage      db 'usage: insecure [on|off]', 10, 0

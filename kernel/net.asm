@@ -3033,25 +3033,81 @@ http_newline:
     ret
 
 ; ---------------------------------------------------------------------------
-;  http_put:al=字符 -> 输出(超 78 列自动折行)
+;  http_put:al=字符 -> 终端模式按 UTF-8 解码成码位输出;view 模式原样存字节
+;    折行按显示宽度:ASCII 1 格,三/四字节 UTF-8(汉字/emoji)= 2 格
 ; ---------------------------------------------------------------------------
 http_put:
     pushad
     mov [hp_ch], al
     cmp al, 10
     je .nl
-    ; UTF-8 续字节(0x80..0xBF)不能成为折行点:否则会把一个汉字劈成两半
+    ; ---- 显示宽度 ----
+    mov dword [hp_w], 1
     mov dl, al
     and dl, 0xC0
     cmp dl, 0x80
-    je .emit
-    cmp dword [hr_col], 78
-    jb .emit
+    jne .lead
+    mov dword [hp_w], 0        ; 续字节不占列
+    jmp .after_width
+.lead:
+    cmp al, 0xE0
+    jb .after_width
+    mov dword [hp_w], 2
+.after_width:
+    ; ---- 折行 ----
+    mov eax, [hr_col]
+    add eax, [hp_w]
+    cmp eax, 78
+    jbe .emit
     call http_newline
 .emit:
+    cmp dword [http_out_mode], 0
+    jne .view_out
+    ; ---- 终端模式:UTF-8 解码 ----
+    movzx eax, byte [hp_ch]
+    cmp dword [hp_need], 0
+    jne .dec_cont
+    cmp al, 0x80
+    jb .dec_one
+    cmp al, 0xE0
+    jb .dec_two
+    cmp al, 0xF0
+    jb .dec_three
+    and eax, 0x07
+    mov dword [hp_need], 3
+    jmp .dec_start
+.dec_two:
+    and eax, 0x1F
+    mov dword [hp_need], 1
+    jmp .dec_start
+.dec_three:
+    and eax, 0x0F
+    mov dword [hp_need], 2
+.dec_start:
+    mov [hp_cp], eax
+    jmp .done
+.dec_cont:
+    dec dword [hp_need]
+    and eax, 0x3F
+    mov edx, [hp_cp]
+    shl edx, 6
+    or edx, eax
+    mov [hp_cp], edx
+    cmp dword [hp_need], 0
+    jne .done
+    mov eax, [hp_cp]
+    call term_print_cp
+    jmp .done
+.dec_one:
     mov al, [hp_ch]
-    call http_emit
-    inc dword [hr_col]
+    call term_putc
+    jmp .done
+.view_out:
+    mov al, [hp_ch]
+    call view_buf_put
+.done:
+    mov eax, [hp_w]
+    add [hr_col], eax
     mov dword [hr_space], 0
     popad
     ret
@@ -3170,6 +3226,13 @@ http_tag_handle:
     mov edi, http_t_style
     call http_tag_eq
     test eax, eax
+    jz .skip_title
+    jmp .end_skip
+.skip_title:
+    mov esi, hr_tag_buf
+    mov edi, http_t_title
+    call http_tag_eq
+    test eax, eax
     jz .out
 .end_skip:
     mov dword [hr_skip], 0
@@ -3210,6 +3273,17 @@ http_tag_handle:
     mov dword [hr_skip], 1
     jmp .out
 .no_style:
+    ; <title> 开始 → 跳过文本(标题不进正文)
+    mov esi, hr_tag_buf
+    mov edi, http_t_title
+    call http_tag_eq
+    test eax, eax
+    jz .no_title
+    cmp dword [hr_tag_end], 0
+    jne .out
+    mov dword [hr_skip], 1
+    jmp .out
+.no_title:
     ; <br> → 换行
     mov esi, hr_tag_buf
     mov edi, http_t_br
@@ -3385,6 +3459,11 @@ http_tag_handle:
     jnz .block
     mov esi, hr_tag_buf
     mov edi, http_t_tr
+    call http_tag_eq
+    test eax, eax
+    jnz .block
+    mov esi, hr_tag_buf
+    mov edi, http_t_center
     call http_tag_eq
     test eax, eax
     jnz .block
@@ -4825,6 +4904,9 @@ hfb_ptr         dd 0
 hfb_len         dd 0
 hfb_ret         dd 0
 hp_ch           dd 0
+hp_w            dd 0
+hp_need         dd 0
+hp_cp           dd 0
 hx_cnt          dd 0
 hr_ptr          dd 0
 hr_len          dd 0
@@ -4848,6 +4930,8 @@ http_req_len    dd 0
 
 http_t_script   db 'script', 0
 http_t_style    db 'style', 0
+http_t_title    db 'title', 0
+http_t_center   db 'center', 0
 http_t_pre      db 'pre', 0
 http_t_br       db 'br', 0
 http_t_hr       db 'hr', 0

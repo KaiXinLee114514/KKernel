@@ -271,12 +271,14 @@ forwarded to `tests/guestfwd_http.py` on the host, so the suite needs no interne
 4. the renderer is a small state machine:
    - text outside tags is emitted character by character, runs of whitespace collapse
      to one space;
-   - `<script>`/`<style>` blocks are skipped entirely;
+   - `<script>`/`<style>` blocks and `<title>` text are skipped entirely;
    - `<pre>` preserves whitespace and line breaks;
    - entities are decoded (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&nbsp;`, ...);
-   - block tags (`p`/`div`/`li`/`ul`/`tr`/`table`/`h1`..`h6` ...) start a new line,
-     `br` breaks a line, `hr` draws a `----` rule, images render as `[image]`;
-   - lines wrap at 78 columns.
+   - block tags (`p`/`div`/`center`/`li`/`ul`/`tr`/`table`/`h1`..`h6` ...) start a
+     new line, `br` breaks a line, `hr` draws a `----` rule, images render as `[image]`;
+   - lines wrap at 78 **display columns**: ASCII counts 1, multi-byte UTF-8
+     (CJK/emoji, three or four bytes) counts 2, continuation bytes count 0, so a
+     Chinese line wraps after 39 characters instead of mid-sequence.
 
 ```
 (* w *) > browse 10.0.2.100 8080
@@ -342,7 +344,6 @@ browse: resolved -> 104.20.23.154
 browse: GET / from 104.20.23.154:80
 browse: connected, waiting for response...
 browse: received 888 bytes of HTTP response
-Example Domain
 This domain is for use in documentation examples without needing permission. ...
 browse: done (connection closed)
 ```
@@ -542,8 +543,10 @@ Highlights:
   memory; the result is copied into `tcp_rx_buf` afterwards. Reads use a
   PIT-based deadline (5 s per wait, up to 12 empty waits) so a momentarily quiet
   socket is not mistaken for an I/O error and large pages are not truncated.
-- Line wrapping (`http_put`) never breaks inside a UTF-8 multi-byte sequence,
-  so Chinese characters are not split across lines.
+- Line wrapping (`http_put`) counts display width (CJK = two cells), never breaks
+  inside a UTF-8 multi-byte sequence, and the terminal output path decodes UTF-8
+  to code points (`term_print_cp`) so Chinese is rendered with real glyphs
+  instead of one Latin-1 glyph per byte.
 - Request headers follow w3m (`Accept`, `Accept-Encoding: identity`,
   `User-Agent: w3m/0.5.3`, `Accept-Language`); Bing then returns its normal
   server-rendered result page. `view https://cn.bing.com` opens the home page,
@@ -566,7 +569,6 @@ tls: response bytes=0x00000379
 tls: got 889 bytes
 browse: connected, waiting for response...
 browse: received 889 bytes of HTTP response
-Example Domain
 This domain is for use in documentation examples without needing permission.
 ...
 ```
@@ -615,7 +617,31 @@ visible), `1` picks the character (pinyin echo disappears), Enter submits (the
 status-bar URL contains `q=%E4%B8%AD` and the result page renders) and `q` quits
 back to a working shell `net` command, plus HTTPS via the BearSSL C module. It
 also asserts the built-in home page (`browse`/`view` with no argument -> `about:home`)
-and the 256 KiB receive buffer (`net` prints `cap 262144`). 58 assertions in total.
+and the 256 KiB receive buffer (`net` prints `cap 262144`). 67 assertions in total.
+
+### Unsafe mode (`insecure on|off`)
+
+Debugging a site with a self-signed/expired certificate (or a local test server)
+would be annoying if the strict verifier always refused it, so the kernel keeps a
+switch:
+
+```
+(* w *) > insecure            # show current state
+insecure: OFF (HTTPS certificates are verified)
+(* w *) > insecure on
+insecure: unsafe mode ON (HTTPS certificate validation disabled)
+(* w *) > browse https://internal.example/
+tls: INSECURE MODE - certificate validation DISABLED
+...
+(* w *) > insecure off        # back to full validation
+```
+
+Implementation: the shell command sets `tls_insecure` in `kernel/tls.asm`, which
+travels in `struct tls_req.flags` bit 0 to the C module; in unsafe mode
+`tls_main.c` replaces the `br_x509_minimal` verifier with a small decoder-only
+`br_x509_class` that extracts the server public key (required for the handshake
+signature check) but performs no chain/name/time validation. Everything else is
+still TLS. The setting is off by default and never written to disk.
 
 - **ARP only resolves the next hop, not the final destination**: for an off-subnet
   address, ARPing the final destination gets no reply and the frame is never sent

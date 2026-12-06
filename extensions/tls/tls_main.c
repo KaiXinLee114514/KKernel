@@ -34,7 +34,10 @@ struct tls_req {
     uint8_t *out;              /* +20 */
     uint32_t out_cap;          /* +24 */
     uint32_t ip;               /* +28 */
+    uint32_t flags;            /* +32 bit0=1: unsafe(跳过证书验证) */
 };
+
+#define TLS_FLAG_INSECURE  1u
 
 /* ---- BearSSL 上下文(静态区，crt0 会清零 .bss) ---- */
 static br_ssl_client_context cc;
@@ -75,6 +78,99 @@ static int low_write(void *ctx, const unsigned char *buf, size_t len) {
 }
 
 
+
+/* ---- unsafe 模式:只解析证书拿服务器公钥，不验证信任链/签名/有效期 ----
+ * 握手需要真实的服务器公钥来验证 ServerKeyExchange 签名，所以不能完全跳过；
+ * 这里用 br_x509_decoder 解出叶子证书公钥，但不做任何信任判断。
+ * 仅用于调试/抓网页文本时访问自签名或过期证书的站点。*/
+struct kk_x509 {
+    const br_x509_class *vtable;      /* 必须是第一个字段 */
+    br_x509_decoder_context dec;
+    br_x509_pkey pkey;
+    int have_pkey;
+    int err;
+    int cert_index;
+};
+static struct kk_x509 kkx509;
+
+static unsigned char kk_pkey_data[BR_X509_BUFSIZE_KEY];
+static br_x509_pkey kk_pkey;
+
+static void kk_store_pkey(const br_x509_pkey *pk, const unsigned char *base) {
+    memcpy(kk_pkey_data, base, sizeof kk_pkey_data);
+    kk_pkey.key_type = pk->key_type;
+    if (pk->key_type == BR_KEYTYPE_RSA) {
+        kk_pkey.key.rsa.nlen = pk->key.rsa.nlen;
+        kk_pkey.key.rsa.elen = pk->key.rsa.elen;
+        kk_pkey.key.rsa.n = kk_pkey_data + (size_t)(pk->key.rsa.n - base);
+        kk_pkey.key.rsa.e = kk_pkey_data + (size_t)(pk->key.rsa.e - base);
+    } else {
+        kk_pkey.key.ec.curve = pk->key.ec.curve;
+        kk_pkey.key.ec.qlen = pk->key.ec.qlen;
+        kk_pkey.key.ec.q = kk_pkey_data + (size_t)(pk->key.ec.q - base);
+    }
+}
+
+static void kx_start_chain(const br_x509_class **ctx, const char *server_name) {
+    struct kk_x509 *c = (struct kk_x509 *)(void *)ctx;
+    (void)server_name;
+    c->have_pkey = 0;
+    c->err = 0;
+    c->cert_index = 0;
+}
+static void kx_start_cert(const br_x509_class **ctx, uint32_t length) {
+    struct kk_x509 *c = (struct kk_x509 *)(void *)ctx;
+    (void)length;
+    c->cert_index++;
+    br_x509_decoder_init(&c->dec, 0, 0);
+}
+static void kx_append(const br_x509_class **ctx, const unsigned char *buf, size_t len) {
+    struct kk_x509 *c = (struct kk_x509 *)(void *)ctx;
+    br_x509_decoder_push(&c->dec, buf, len);
+}
+static void kx_end_cert(const br_x509_class **ctx) {
+    struct kk_x509 *c = (struct kk_x509 *)(void *)ctx;
+    const br_x509_pkey *pk;
+    c->err = br_x509_decoder_last_error(&c->dec);
+    if (c->err != 0) {
+        return;
+    }
+    pk = br_x509_decoder_get_pkey(&c->dec);
+    if (pk == NULL) {
+        if (c->cert_index == 1) {
+            c->err = BR_ERR_X509_TRUNCATED;
+        }
+        return;
+    }
+    if (c->cert_index == 1) {
+        kk_store_pkey(pk, c->dec.pkey_data);
+        c->have_pkey = 1;
+    }
+}
+static unsigned kx_end_chain(const br_x509_class **ctx) {
+    struct kk_x509 *c = (struct kk_x509 *)(void *)ctx;
+    return (unsigned)(c->have_pkey ? 0 : 1);
+}
+static const br_x509_pkey *kx_get_pkey(const br_x509_class *const *ctx, unsigned *usages) {
+    struct kk_x509 *c = (struct kk_x509 *)(void *)ctx;
+    if (usages != NULL) {
+        *usages = BR_KEYTYPE_SIGN;
+    }
+    if (!c->have_pkey) {
+        return NULL;
+    }
+    return &kk_pkey;
+}
+
+static const br_x509_class kkx509_vtable = {
+    sizeof(struct kk_x509),
+    kx_start_chain,
+    kx_start_cert,
+    kx_append,
+    kx_end_cert,
+    kx_end_chain,
+    kx_get_pkey
+};
 
 /* ---- 时间:把 Y/M/D 换算成"公元 0 年 1 月 1 日起的天数"(BearSSL 的纪元)。
  * 719528 = 1970-01-01 在 BearSSL 纪元里的天数。 ---- */
@@ -138,6 +234,12 @@ int tls_main(struct tls_req *r) {
     br_ssl_client_init_full(&cc, &xc, br_x509_trust_anchors,
         br_x509_trust_anchors_num);
 
+    /* unsafe 模式:把 X.509 验证器换成"只解公钥、不验证"的兼容层 */
+    if ((r->flags & TLS_FLAG_INSECURE) != 0) {
+        kkx509.vtable = &kkx509_vtable;
+        br_ssl_engine_set_x509(&cc.eng, &kkx509.vtable);
+    }
+
     /* 时间:证书有效期检查用;RTC 不可用时退回固定日期(2025-01-01) */
     {
         uint32_t ymd = (sv->time_ymd != NULL) ? sv->time_ymd() : 0;
@@ -171,7 +273,11 @@ int tls_main(struct tls_req *r) {
         return -1;
     }
     sv->print("tls: handshake/protected request...\r\n");
-    sv->print("tls: cert chain + hostname + time validation ON\r\n");
+    if ((r->flags & TLS_FLAG_INSECURE) != 0) {
+        sv->print("tls: INSECURE MODE - certificate validation DISABLED\r\n");
+    } else {
+        sv->print("tls: cert chain + hostname + time validation ON\r\n");
+    }
     br_sslio_init(&ioc, &cc.eng, low_read, sv, low_write, sv);
 
     /* 4) 发 HTTP 请求 */

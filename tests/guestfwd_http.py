@@ -81,12 +81,15 @@ jMZf7PYTj+94i3UTs3lvP0u1GZV8h7lrepZgAwrJHi+mXK1P404=
 def build_response(path: str) -> bytes:
     if path == "/":
         body = (
-            b"<html><head><title>KKernel Test Page</title>"
+            b"<html><head><title>Hidden Title Text</title>"
             b"<style>body{color:red}</style></head>\n"
             b"<body><h1>Welcome to KKernel</h1>\n"
             b"<p>Hello &amp; welcome to the text browser.</p>\n"
             b"<script>var secret = 42;</script>\n"
             b"<br>line two &lt;tag&gt;\n"
+            b"<p>BR before<br>BR after</p>\n"
+            b"<center>CENTERED</center>\n"
+            b"<div>tail after center</div>\n"
             b"<ul><li>item one</li><li>item two</li></ul>\n"
             b"<pre>  pre  formatted\n  second line</pre>\n"
             b"<hr>\n"
@@ -96,6 +99,16 @@ def build_response(path: str) -> bytes:
             b"<a href=\"page3\">Page Three</a> and "
             b"<a href=\"http://10.0.2.100:8080/page4\">Absolute Page Four</a></p>\n"
             b"</body></html>\n"
+        )
+        return respond(b"200 OK", body)
+    if path == "/cjk":
+        # 60 个汉字(每个 2 格宽)→ 应该折成两行;标题不应显示
+        text = "中文排版折行测试"
+        body = (
+            b"<html><head><title>hidden cjk title</title></head>"
+            b"<body><p>"
+            + (text * 8).encode("utf-8")
+            + b"</p></body></html>\n"
         )
         return respond(b"200 OK", body)
     if path == "/page2":
@@ -219,6 +232,10 @@ def serve_tls() -> None:
                 flush()
                 return
             flush()
+        # do_handshake() 成功后,服务端的 Finished 记录已经写进 outgoing BIO,
+        # 但上面循环的 flush() 在 break 时被跳过了 —— 这里必须补一次,
+        # 否则客户端永远等不到 ServerFinished(会一直卡在握手里)。
+        flush()
 
         # 握手成功(理论上不会发生):读请求并回一个页面。
         req = b""
@@ -226,6 +243,7 @@ def serve_tls() -> None:
             try:
                 chunk = obj.read(4096)
             except ssl.SSLWantReadError:
+                flush()          # 可能还有挂起的手握/记录数据
                 if not feed():
                     return
                 continue

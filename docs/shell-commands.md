@@ -59,6 +59,8 @@ view [url]    full-screen interactive browser: arrows scroll, Tab/left/right pic
               Enter opens, u goes back, q quits; in a form Enter edits the input
               (left/right/Home/End/Delete), Shift toggles the pinyin IME, Enter submits
               the GET form (e.g. view 10.0.2.100 8080)
+insecure [on|off]  HTTPS certificate validation override: bare shows the current state, on = unsafe mode
+              (accept self-signed/expired/wrong-host certs, debugging only), off = full validation (default)
 date [fmt]    read the CMOS clock: bare date prints date + time + weekday; add ymd / mdy / dmy / time
               to change the format
 style [name]  change the prompt style: kao (kaomoji (・ω・), errors become (；ω；), default) /

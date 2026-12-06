@@ -246,9 +246,11 @@ tcp: closed
    - `<script>`/`<style>` 整段跳过(所以页脚统计脚本不会混进正文);
    - `<pre>` 里保留原始空白和换行;
    - 实体解码:`&amp;` `&lt;` `&gt;` `&quot;` `&#39;` `&nbsp;` 等;
-   - 块级标签(`p`/`div`/`li`/`ul`/`tr`/`table`/`h1`..`h6` 等)之前换行,
+   - `<script>`/`<style>` 与 `<title>` 的内容整个跳过(标题文字不进正文);
+   - 块级标签(`p`/`div`/`center`/`li`/`ul`/`tr`/`table`/`h1`..`h6` 等)之前换行,
      `br` 换行,`hr` 画一行 `----`,图片显示成 `[image]`;
-   - 78 列自动折行。
+   - 按**显示宽度** 78 列折行:ASCII 占 1 格,三/四字节 UTF-8(汉字/emoji)占 2 格,
+     续字节占 0 格 —— 所以中文一行最多 39 个汉字,且不会把一个汉字劈成两半。
 
 ```
 (* w *) > browse 10.0.2.100 8080
@@ -447,8 +449,9 @@ C 模块内:  br_ssl_client_init_full → 自定义 x509(只解析证书取公�
   `tcp_rx_buf` 当密文暂存区,两者不能共用一块内存;抓完后再拷进 `tcp_rx_buf`
   交给上层解析。读取按 PIT 计时超时(单次最多 5 秒、连续 12 次没数据才放弃),
   不会再把「一时没数据」误判成 IO 错误而截断大页面。
-- 渲染侧配合:`http_put` 折行时不把 UTF-8 续字节(0x80~0xBF)当折行点,避免
-  一个汉字被劈成两半产生乱码。
+- 渲染侧配合:`http_put` 按显示宽度折行(汉字算两格、续字节不算列),终端输出路径
+  把 UTF-8 解码成码位(`term_print_cp`)再交给字库 —— 否则每个字节会被当成一个
+  Latin-1 字符,渲染成「ä¸­」式的乱码。
 - 请求头照 w3m 补齐(`Accept`/`Accept-Encoding: identity`/`User-Agent: w3m/0.5.3`
   /`Accept-Language`),Bing 会返回正常的服务端渲染结果页;`view https://cn.bing.com`
   打开首页 → 回车进输入框 → 输入关键字 → 回车,已能渲染搜索结果页。
@@ -469,7 +472,6 @@ tls: response bytes=0x00000379
 tls: got 889 bytes
 browse: connected, waiting for response...
 browse: received 889 bytes of HTTP response
-Example Domain
 This domain is for use in documentation examples without needing permission.
 ...
 ```
@@ -495,7 +497,6 @@ browse: resolved -> 104.20.23.154
 browse: GET / from 104.20.23.154:80
 browse: connected, waiting for response...
 browse: received 888 bytes of HTTP response
-Example Domain
 This domain is for use in documentation examples without needing permission. ...
 browse: done (connection closed)
 ```
@@ -564,7 +565,29 @@ make test-net
 `u` 回表单页、Shift 切中文后敲 `zhong`(拼音回显)、空格出候选(pick 提示)、
 按 `1` 上屏(拼音回显消失)、回车提交(状态栏 URL 里 `q=%E4%B8%AD` 且结果页
 正常)、`q` 退出后 shell 的 `net` 命令仍可用。还断言内置主页(`browse`/`view`
-无参数 → about:home)和 256 KiB 大接收缓冲(`net` 输出 `cap 262144`)。共 **58 项**。
+无参数 → about:home)和 256 KiB 大接收缓冲(`net` 输出 `cap 262144`)。共 **67 项**。
+
+### unsafe 模式(`insecure on|off`)
+
+调试自签名/过期证书的站点(或本地测试服务器)时,严格校验总是拒绝会很烦,
+所以内核留了一个开关:
+
+```
+(* w *) > insecure            # 看当前状态
+insecure: OFF (HTTPS certificates are verified)
+(* w *) > insecure on
+insecure: unsafe mode ON (HTTPS certificate validation disabled)
+(* w *) > browse https://internal.example/
+tls: INSECURE MODE - certificate validation DISABLED
+...
+(* w *) > insecure off        # 恢复完整校验
+```
+
+实现:`kernel/tls.asm` 的 shell 命令设置 `tls_insecure`,经
+`struct tls_req.flags` 的 bit0 传给 C 模块;unsafe 模式下 `tls_main.c` 把
+`br_x509_minimal` 验证器换成一个只解公钥的 `br_x509_class`(握手需要的
+服务器公钥仍要拿到,但不验证链/主机名/有效期),其余仍是完整 TLS。
+默认关闭、不落盘,仅调试用。
 
 - **ARP 只能解析"下一跳",不能解析最终目的 IP**:发送给外网地址时,如果直接对
   目的 IP 发 ARP 请求,没人会应答,帧根本发不出去(症状:网关 `10.0.2.2`、guestfwd
