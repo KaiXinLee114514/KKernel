@@ -539,6 +539,7 @@ fb_putcp_at:
     ret
 
 fb_newline:
+    inc dword [term_line_abs]           ; 累计行号(KR²NL 算屏上位置用)
     call fb_flush                       ; ★ 换行 = 这一行写完了:先把它刷进显存
                                         ;   (以前是每个字直接写显存,没有这一步)
     mov dword [fb_cur_x], 0

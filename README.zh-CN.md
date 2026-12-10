@@ -62,6 +62,7 @@
 ### Shell 与管道
 
 - 30+ 内部命令：`ls` `cd` `cat` `write` `cp` `mv` `rm` `mkdir` `rmdir` `run` `ps` `kill` `spawn` `shell` `clear` `info` `debug` `reboot` `uptime` `sleep` `date` `style` `pci` `usbdisk` `rc` `help` 等
+- **KR²NL 可交互输出**（M14a）：命令可以把输出里的行登记成可选中的条目——`ls` 变成一个键盘菜单（↑/↓ 选择，Enter 打开：目录 `cd`、普通文件 `cat`、`.BIN` `run`；`q`/Esc 退出）。普通输出照旧；在 `RC.CONF` 里写 `k2nl = off` 可恢复旧行为
 - 管道 `A | B`（最多 4 段）：生产者屏幕输出被内核捕获进页池缓冲，消费者通过 `int 0x30` 功能 17 读回；自带 `WC` / `UPPER` / `GREP` / `HEAD` 工具
 - `write` / `cp` / `mv` 写文件撞名时提示 **R/D/O**（Rename / Don't write / Overwrite）
 - `RC.CONF` 配置开机 hostname / services / 提示符样式；事件账本记录启动过程，`rc log` 可查

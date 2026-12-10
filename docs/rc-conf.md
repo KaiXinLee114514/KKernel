@@ -54,6 +54,7 @@ Limits (anything over the limit is ignored, nothing crashes):
 | `boot_msg` | Print one line at boot (`boot_msg: ...`) — visible proof the config took effect |
 | `autostart` | `YES` = at boot, run the "enabled services" in numeric order; default `NO` (otherwise boot would get stuck inside a service) |
 | `on_crash` | What to do after a program crashes (killed by a page fault in ring 3): `log` = just record it (default), `reboot` = reboot the machine |
+| `k2nl` | Interactive output (KR²NL): `on` (default) turns `ls` into a keyboard-selectable menu; `off` = plain listing (same as before M14a) |
 | `service_N` | Name of the program service N should run (`.BIN` appended if missing) |
 | `service_N_enable` | `YES` / `yes` / `1` all mean "enabled"; only enabled services are run by autostart |
 | `service_N_args` | Arguments passed to the service (through the same argument channel as `run`) |

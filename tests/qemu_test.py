@@ -25,6 +25,12 @@ COLS, ROWS = 80, 25
 VGA = 0xB8000
 
 
+def _k2nl_menu_cmd(line: str) -> bool:
+    """该命令会触发 KR²NL 交互菜单(ls 系列)。测试用:发命令后自动按 q 退出。"""
+    toks = line.strip().split()
+    return bool(toks) and toks[0] == "ls"
+
+
 class Monitor:
     def __init__(self, sock_path: str, timeout: float = 10.0):
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -1628,6 +1634,30 @@ def main() -> int:
             net_run("net", 2.0)
             results.append(("https:用例之后 shell 正常",
                             has("net: e1000 at 0:3.0"), "net: e1000 at 0:3.0"))
+
+            # ---- KR²NL(M14a):ls 输出可交互(方向键选择 / Enter 执行 / q 退出) ----
+            wait_has('type "help" for commands.', 5.0)
+            mon.type_text("ls")
+            mon.sendkey("ret")
+            _ok_menu = wait_has("items", 25.0)
+            results.append(("KR²NL: ls 输出带交互菜单",
+                            _ok_menu and has("select") and has("open") and has("quit"),
+                            "KR²NL: N items  <up/down> select  <Enter> open  q quit"))
+            mon.sendkey("down"); time.sleep(0.3)
+            mon.sendkey("down"); time.sleep(0.3)
+            mon.sendkey("ret")
+            time.sleep(2.5)
+            _ok_cd = wait_has("SYS>", 8.0)
+            results.append(("KR²NL: Enter 执行选中项(cd SYS)", _ok_cd,
+                            "提示符变成 (* w *)SYS>"))
+            mon.type_text("cd .."); mon.sendkey("ret"); time.sleep(1.2)
+            mon.type_text("ls"); mon.sendkey("ret")
+            wait_has("items", 25.0)
+            mon.sendkey("q"); time.sleep(0.8)
+            mon.type_text("cat DOCS/NOTES.TXT"); mon.sendkey("ret")
+            results.append(("KR²NL: q 退出后 shell 正常",
+                            wait_has("这个文件是给你改着玩的", 10.0),
+                            "q 退出菜单后 cat 仍能跑"))
             return report(results)
 
         if k64_mode:
@@ -2091,6 +2121,11 @@ def main() -> int:
                     wait_has(expect, timeout)
                 else:
                     time.sleep(1.2)
+                if _k2nl_menu_cmd(line):
+                    time.sleep(2.2)
+                    mon.sendkey("q")
+                    time.sleep(0.6)
+
                 rescan()
 
             hd_before = open(img, "rb").read()   # ATA 镜像原样快照(umount 后必须一字节不差)
@@ -2181,6 +2216,11 @@ def main() -> int:
                     wait_has(expect, timeout)
                 else:
                     time.sleep(1.2)
+                if _k2nl_menu_cmd(line):
+                    time.sleep(2.2)
+                    mon.sendkey("q")
+                    time.sleep(0.6)
+
                 rescan()
 
             ehci_run("usbdisk", expect="QEMU QEMU HARDDISK")
@@ -2259,6 +2299,11 @@ def main() -> int:
                     wait_has(expect, timeout)
                 else:
                     time.sleep(1.2)
+                if _k2nl_menu_cmd(line):
+                    time.sleep(2.2)
+                    mon.sendkey("q")
+                    time.sleep(0.6)
+
                 rescan()
 
             # a. 插任何设备之前:EHCI 在、没有 U 盘、FAT 设备是 ATA
@@ -2833,6 +2878,11 @@ def main() -> int:
                     wait_idle(12.0)
                 else:
                     wait_idle(3.0)
+                if _k2nl_menu_cmd(line):
+                    time.sleep(2.2)
+                    mon.sendkey("q")
+                    time.sleep(0.6)
+
                 rescan()
 
             def wait_for(text, timeout=20.0, step=0.3):
@@ -3024,6 +3074,11 @@ def main() -> int:
                     #   只 sleep 固定时间的话,抓屏那一刻命令还在画 —— 断言就会假失败
                     #   (多 shell 挤进来把 guest 拖慢之后,TEST.TXT 就是这么"消失"的)。
                     wait_idle(8.0)
+                if _k2nl_menu_cmd(line):
+                    time.sleep(2.2)
+                    mon.sendkey("q")
+                    time.sleep(0.6)
+
                 rescan()
 
             def wait_for(text, timeout=15.0, step=0.4):
@@ -3088,6 +3143,44 @@ def main() -> int:
                             has("BIN") and has("LIB") and has("SYS")
                             and has("DOCS") and has("SRC") and has("TEST"),
                             "BIN / LIB / SYS / DOCS / SRC / TEST"))
+
+            # ---- KR²NL(M14a):ls 输出后进入交互菜单(方向键选择 + Enter 执行 + q 退出) ----
+            def _k2nl_wait(needle: str, timeout: float = 20.0) -> bool:
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < timeout:
+                    rescan()
+                    if has(needle):
+                        return True
+                    time.sleep(0.4)
+                return False
+
+            wait_idle(8.0)
+            mon.type_text("ls")
+            mon.sendkey("ret")
+            _k2nl_wait("items", 25.0)
+            results.append(("KR²NL: ls 输出带交互菜单",
+                            has("items") and has("select") and has("open") and has("quit"),
+                            "KR²NL: N items  <up/down> select  <Enter> open  q quit"))
+            mon.sendkey("down"); time.sleep(0.3)
+            mon.sendkey("down"); time.sleep(0.3)
+            mon.sendkey("ret")
+            time.sleep(2.5)
+            _k2nl_wait("SYS>", 8.0)
+            results.append(("KR²NL: Enter 执行选中项(cd SYS)",
+                            has("SYS>"), "提示符变成 (* w *)SYS>"))
+            mon.type_text("cd ..")
+            mon.sendkey("ret")
+            time.sleep(1.2)
+            mon.type_text("ls")
+            mon.sendkey("ret")
+            _k2nl_wait("items", 25.0)
+            mon.sendkey("q")
+            time.sleep(0.8)
+            mon.type_text("cat DOCS/NOTES.TXT")
+            mon.sendkey("ret")
+            _k2nl_wait("这个文件是给你改着玩的", 12.0)
+            results.append(("KR²NL: q 退出后 shell 正常",
+                            has("这个文件是给你改着玩的"), "q 退出菜单后 cat 仍能跑"))
 
             # 中文断言用 NOTES.TXT:它短,一屏放得下;READER 文件 2 KB 多,
             # 头几行会被滚屏顶掉(head 部分看不见,不是显示不出来)
@@ -4105,6 +4198,11 @@ def main() -> int:
                 mon.sendkey("ret")
                 time.sleep(wait)
                 wait_idle(6.0)
+                if _k2nl_menu_cmd(line):
+                    time.sleep(2.2)
+                    mon.sendkey("q")
+                    time.sleep(0.6)
+
                 rescan()
 
             run("clear")
@@ -4114,6 +4212,7 @@ def main() -> int:
             results.append(("help 列出命令",
                             has("pipe: A | B") and has("devices: cat DEV/DEVICES"),
                             "help 输出结尾:pipe / devices / demo texts"))
+
 
             run("debug")
             results.append(("debug 不带子命令会打用法", has("usage: debug <what>"),

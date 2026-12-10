@@ -50,6 +50,7 @@ BOOT_MSG=hi from rc.conf    # key 不分大小写;不带引号也行
 | `boot_msg` | 开机打一行(`boot_msg: ...`)—— 配置生效的肉眼证明 |
 | `autostart` | `YES` = 开机把"启用的服务"按编号顺序跑一遍;默认 `NO`(不然开机会卡在服务里) |
 | `on_crash` | 程序崩了(ring 3 里被页错误干掉)之后干什么:`log` = 只记账(默认),`reboot` = 直接重启机器 |
+| `k2nl` | 可交互输出（KR²NL）：`on`（默认）让 `ls` 变成键盘可选菜单；`off` = 纯列表（M14a 之前的行为） |
 | `service_N` | 第 N 号服务要跑的程序名(不带 `.BIN` 会自动补) |
 | `service_N_enable` | `YES` / `yes` / `1` 都算"启用";只有启用的服务才会被 autostart 跑 |
 | `service_N_args` | 传给服务的参数(走 `run` 的同一个参数通道) |

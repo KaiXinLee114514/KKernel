@@ -687,6 +687,7 @@ term_addr:
     ret
 
 term_newline:
+    inc dword [term_line_abs]
     mov byte [term_col], 0
     inc byte [term_row]
     cmp byte [term_row], VGA_ROWS
@@ -1094,6 +1095,7 @@ boot_mode    dd 0
 term_row     db 0
 term_col     db 0
 term_color   db COL_NORMAL
+term_line_abs dd 0                  ; 累计输出的行数(VGA/VBE 共用,KR²NL 用它算屏上位置)
 
 ; 全屏 API(term_puts_at / term_set_cursor)用的临时变量
 tpa_row      dd 0

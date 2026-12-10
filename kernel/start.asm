@@ -66,6 +66,7 @@ kmain:                                  ; 32 位内核入口(stub 里 jmp 0x1000
 %include "sched.asm"                     ; 调度器(内核线程 + 抢占式轮转)
 %include "rc.asm"                        ; rc.conf 配置 + 事件账本(控制程序事件)
 %include "shell.asm"
+%include "k2nl.asm"                   ; KR²NL:可交互输出(链接层)
 %include "cmdconf.asm"                 ; SYS/CMD.CONF:自定义命令(命令别名/宏)
 %include "ime.asm"                     ; shell
 %include "process.asm"                  ; 进程/信号(shell 的 ps/fork/wait/kill 要用它的符号)

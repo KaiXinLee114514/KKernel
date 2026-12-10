@@ -84,6 +84,8 @@ shell_main:
     cmp eax, [sh_active]
     jne .loop
     call shell_execute
+    ; KR²NL:命令输出登记了可交互项就进菜单(菜单里执行 action 会再用 shell_buf)
+    call k2nl_maybe_menu
     ; 这行已经执行完了,清掉:换回来时不该把上一条命令重新印出来
     ; (不清的话提示符后面挂着一截旧命令,接着打字就串成怪命令 —— 踩过)
     mov dword [shell_len], 0
@@ -1781,6 +1783,7 @@ cmd_ls:
     call fat_chdir                      ; 最后一截也当目录进
     jc .nofound
 .list:
+    call k2nl_reset
     call fat_list
     ret
 .nofound:

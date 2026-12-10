@@ -565,7 +565,7 @@ make test-net
 `u` 回表单页、Shift 切中文后敲 `zhong`(拼音回显)、空格出候选(pick 提示)、
 按 `1` 上屏(拼音回显消失)、回车提交(状态栏 URL 里 `q=%E4%B8%AD` 且结果页
 正常)、`q` 退出后 shell 的 `net` 命令仍可用。还断言内置主页(`browse`/`view`
-无参数 → about:home)和 256 KiB 大接收缓冲(`net` 输出 `cap 262144`)。共 **67 项**。
+无参数 → about:home)和 256 KiB 大接收缓冲(`net` 输出 `cap 262144`)。共 **71 项**。
 
 ### unsafe 模式(`insecure on|off`)
 

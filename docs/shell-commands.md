@@ -21,7 +21,9 @@ debug <what>  diagnostics/self-checks all live under this one (the demo commands
   debug fault        deliberately step on an unmapped address to see the page-fault panic screen
 reboot        reboot (through the 8042 keyboard controller)
 ls            list the current directory (name + size in bytes; hard-disk mode only; under the root
-              are eight category subdirectories)
+              are eight category subdirectories); the listing is a KR²NL interactive menu: ↑/↓
+              (or k/j/Tab) select, Enter opens (cd for dirs / cat for files / run for .BIN), q or Esc
+              quits; set `k2nl = off` in RC.CONF to get the plain listing back
 cat <file>    print a file (UTF-8 text); Chinese shows up directly;
               under /DEV are virtual devices: cat DEV/RTC for the time, cat DEV/DEVICES to list devices
 write <f> <t> write a file (create or overwrite, actually lands on disk);

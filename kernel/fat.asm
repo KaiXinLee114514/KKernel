@@ -1786,17 +1786,28 @@ fat_list:
     push ebx
     mov al, COL_NORMAL
     call term_set_color
+    ; KR²NL:长名先拷进登记缓冲(遇 '?' 截断),再登记+打印
     mov esi, lfn_name
-.ln_print:
+    mov edi, k2nl_ls_name
+    xor ecx, ecx
+.ln_copy:
     mov al, [esi]
-    test al, al
-    jz .ln_done
-    cmp al, '?'
-    je .ln_done                         ; 非 ASCII 长名:只打前面能认的部分
-    call term_putc
     inc esi
-    jmp .ln_print
-.ln_done:
+    test al, al
+    jz .ln_copied
+    cmp al, '?'
+    je .ln_copied
+    cmp ecx, 63
+    jae .ln_copied
+    mov [edi], al
+    inc edi
+    inc ecx
+    jmp .ln_copy
+.ln_copied:
+    mov byte [edi], 0
+    call k2nl_item_begin
+    mov esi, k2nl_ls_name
+    call term_print
     mov dword [lfn_state], 0
     jmp .size
 .short_reset:
@@ -1804,54 +1815,67 @@ fat_list:
     jmp .skip
 .print83:
     mov dword [lfn_state], 0
-    ; 打名字(8+3)—— 8.3 的名字是空格补齐的,补的那些空格不打了
+    ; 打名字(8+3)—— 先拼进 k2nl_ls_name(KR²NL 登记),再整体打印
     push ebx
     mov al, COL_NORMAL
     call term_set_color
+    mov edi, k2nl_ls_name
     mov edx, 8
-.trim_name:
+.p83_trim_n:
     test edx, edx
-    jz .name
+    jz .p83_name
     mov al, [esi + edx - 1]
     cmp al, ' '
-    jne .name
+    jne .p83_name
     dec edx
-    jmp .trim_name
-.name:
+    jmp .p83_trim_n
+.p83_name:
     xor ecx, ecx
-.name_loop:
+.p83_loop:
     cmp ecx, edx
-    jae .name_end
+    jae .p83_name_end
     mov al, [esi + ecx]
-    call term_putc
+    mov [edi], al
+    inc edi
     inc ecx
-    jmp .name_loop
-.name_end:
+    jmp .p83_loop
+.p83_name_end:
     mov edx, 3
-.trim_ext:
+.p83_trim_e:
     test edx, edx
-    jz .ext
+    jz .p83_ext
     mov al, [esi + 8 + edx - 1]
     cmp al, ' '
-    jne .ext
+    jne .p83_ext
     dec edx
-    jmp .trim_ext
-.ext:
+    jmp .p83_trim_e
+.p83_ext:
     test edx, edx
-    jz .size                             ; 没扩展名就不打那个点
+    jz .p83_done
     mov al, '.'
-    call term_putc
+    mov [edi], al
+    inc edi
     xor ecx, ecx
-.ext_loop:
+.p83_ext_loop:
     cmp ecx, edx
-    jae .size
+    jae .p83_done
     mov al, [esi + 8 + ecx]
-    call term_putc
+    mov [edi], al
+    inc edi
     inc ecx
-    jmp .ext_loop
+    jmp .p83_ext_loop
+.p83_done:
+    mov byte [edi], 0
+    call k2nl_item_begin
+    mov esi, k2nl_ls_name
+    call term_print
+    jmp .size
 .size:
     mov esi, FAT_BUF                    ; 打长名时 esi 跑掉了,重新指回短项
     add esi, ebx
+    ; KR²NL:把刚打的名字登记成可执行项(目录 cd / .BIN run / 其他 cat)
+    movzx eax, byte [esi + 11]
+    call k2nl_ls_commit
     mov al, ' '
     call term_putc
     mov al, [esi + 11]
