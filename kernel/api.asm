@@ -27,6 +27,15 @@
 ;      14 蜂鸣器(嘀)       ebx = 频率 Hz,ecx = 持续毫秒(频率 <= 0 = 静音等这么久,
 ;                           谱子里的休止符就靠它);音高准、时值是估的,见 speaker.asm
 ;
+;  ── KR²NL 可交互输出(M14b,见 kernel/k2nl.asm)────────────────────────
+;      32 k2nl_begin  →清空登记表,开始一个"可交互输出块"
+;      33 k2nl_item_begin  →标记下一个条目的起点(先调它,再打印这一行)
+;      34 k2nl_add    ebx = 类型(0 文本 / 1 命令 / 2 文件行),
+;                     esi = 标签(打印在屏幕上的那串,显示用),
+;                     edi = 动作(类型 1 = shell 命令;类型 2 = "文件名\x01行号")
+;      35 k2nl_commit  →登记完了:有条目且 RC 没关(k2nl = off)就进菜单
+;                        (↑↓ 选、Enter 执行/展开、q 退出);菜单退出后清空
+;
 ;  别的功能号会被忽略。程序直接 ret 就回到 shell,不用专门"返回"。
 ;
 ;  ── 寄存器约定(重要)────────────────────────────────────────────────────
@@ -175,7 +184,36 @@ api_dispatch:
     je api_h_tcgetpgrp
     cmp eax, 31
     je api_h_anon_alloc
+    ; ---- KR²NL 用户程序接口(M14b)----
+    cmp eax, 32
+    je .k2nl_begin
+    cmp eax, 33
+    je .k2nl_item_begin
+    cmp eax, 34
+    je .k2nl_add
+    cmp eax, 35
+    je .k2nl_commit
     ret
+; ---- KR²NL(M14b):用户程序登记可交互输出 ----
+.k2nl_begin:
+    call k2nl_reset
+    xor eax, eax
+    ret
+.k2nl_item_begin:
+    call k2nl_item_begin
+    xor eax, eax
+    ret
+.k2nl_add:
+    mov eax, ebx                        ; 类型
+    ; 用户程序的字符串指针(esi/edi)在程序内存里,内核直接按平坦地址读
+    call k2nl_add
+    xor eax, eax
+    ret
+.k2nl_commit:
+    call k2nl_commit
+    xor eax, eax
+    ret
+
 .print_str:
     call term_print
     ret

@@ -1658,6 +1658,30 @@ def main() -> int:
             results.append(("KR²NL: q 退出后 shell 正常",
                             wait_has("这个文件是给你改着玩的", 10.0),
                             "q 退出菜单后 cat 仍能跑"))
+
+            # ---- KR²NL(M14b):用户程序也能登记条目 + grep 命中行可展开(内核读文件上下文) ----
+            mon.type_text("run GREP the DOCS/EN.TXT")
+            mon.sendkey("ret")
+            _ok_hit = wait_has("DOCS/EN.TXT:3:", 30.0)   # 先等当前这轮的命中行(别拿旧屏的 items 骗自己)
+            _ok_menu = wait_has("items", 10.0)
+            results.append(("KR²NL M14b: GREP 文件模式输出可交互",
+                            _ok_hit and _ok_menu and has("select"),
+                            "grep 命中行 + KR²NL: N items 菜单"))
+            mon.sendkey("ret")
+            time.sleep(2.0)
+            wait_has("any key to return", 12.0)
+            results.append(("KR²NL M14b: Enter 展开命中行上下文",
+                            has("any key to return") and has("Sonnet"),
+                            "--- DOCS/EN.TXT:3 --- 上下文 + -- any key to return --"))
+            mon.sendkey("spc")
+            time.sleep(1.0)
+            wait_has("items", 12.0)
+            mon.sendkey("q")
+            time.sleep(1.2)
+            mon.type_text("net")
+            mon.sendkey("ret")
+            results.append(("KR²NL M14b: 退出菜单后 shell 正常",
+                            wait_has("net: e1000 at 0:3.0", 8.0), "退出后 shell 响应正常"))
             return report(results)
 
         if k64_mode:
@@ -3181,6 +3205,30 @@ def main() -> int:
             _k2nl_wait("这个文件是给你改着玩的", 12.0)
             results.append(("KR²NL: q 退出后 shell 正常",
                             has("这个文件是给你改着玩的"), "q 退出菜单后 cat 仍能跑"))
+
+            # ---- KR²NL(M14b):用户程序也能登记条目 + grep 命中行可展开(内核读文件上下文) ----
+            mon.type_text("run GREP the DOCS/EN.TXT")
+            mon.sendkey("ret")
+            _ok_hit = _k2nl_wait("DOCS/EN.TXT:3:", 30.0)   # 先等当前这轮的命中行(别拿旧屏的 items 骗自己)
+            _ok_menu = _k2nl_wait("items", 10.0)
+            results.append(("KR²NL M14b: GREP 文件模式输出可交互",
+                            _ok_hit and _ok_menu and has("select"),
+                            "grep 命中行 + KR²NL: N items 菜单"))
+            mon.sendkey("ret")
+            time.sleep(2.0)
+            _k2nl_wait("any key to return", 12.0)
+            results.append(("KR²NL M14b: Enter 展开命中行上下文",
+                            has("any key to return") and has("Sonnet"),
+                            "--- DOCS/EN.TXT:3 --- 上下文 + -- any key to return --"))
+            mon.sendkey("spc")
+            time.sleep(1.0)
+            _k2nl_wait("items", 12.0)
+            mon.sendkey("q")
+            time.sleep(1.0)
+            mon.type_text("net")
+            mon.sendkey("ret")
+            results.append(("KR²NL M14b: 退出菜单后 shell 正常",
+                            wait_has("net: e1000 at 0:3.0", 8.0), "退出后 shell 响应正常"))
 
             # 中文断言用 NOTES.TXT:它短,一屏放得下;READER 文件 2 KB 多,
             # 头几行会被滚屏顶掉(head 部分看不见,不是显示不出来)

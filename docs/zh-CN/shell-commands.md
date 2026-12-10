@@ -38,6 +38,7 @@ A | B         管道(顺序执行,最多 4 段):A 的屏幕输出被内核吃进
               跑完 A 再把缓冲当 B 的 stdin(B 用 int 0x30 功能 17 读,见 docs/pipes.md);
               例:cat DOCS/README.TXT | run WC / ls BIN | run GREP HELLO
               管道工具:WC(行/词/字节)、UPPER(转大写)、GREP <子串>、HEAD [行数]
+              GREP 文件模式:run GREP <子串> <文件...> → 命中行变成 KR²NL 可选项
 usbdisk       只读裸盘 U 盘(USB 大容量储存):裸 usbdisk 看设备信息(INQUIRY/容量);
               usbdisk read <lba> 读一个扇区打印 64B / hexdump <lba> 看完整 512B /
               mbr 解分区表 / sense 读 SCSI 感应数据

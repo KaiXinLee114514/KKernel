@@ -44,6 +44,7 @@ A | B         pipe (sequential, max 4 stages): A's screen output is swallowed by
               function 17, see docs/pipes.md);
               e.g. cat DOCS/README.TXT | run WC / ls BIN | run GREP HELLO
               pipe tools: WC (lines/words/bytes), UPPER (upper-case), GREP <substring>, HEAD [lines]
+              GREP file mode: run GREP <substring> <file...> -> hits become KR²NL items
 usbdisk       read-only raw USB disk (USB mass storage): bare usbdisk shows device info (INQUIRY/capacity);
               usbdisk read <lba> reads one sector and prints 64 B / hexdump <lba> shows the full 512 B /
               mbr decodes the partition table / sense reads the SCSI sense data

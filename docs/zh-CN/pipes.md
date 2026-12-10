@@ -67,7 +67,7 @@ static inline int j_pipe_read(void *buf, int max)
 |---|---|---|
 | `WC` | `run WC` | 数 stdin 的行/词/字节:`54 lines 254 words 3241 bytes` |
 | `UPPER` | `run UPPER` | 把 stdin 全部转成大写输出 |
-| `GREP` | `run GREP <子串>` | 只输出包含子串的行(子串匹配,区分大小写) |
+| `GREP` | `run GREP <子串>` / `run GREP <子串> <文件...>` | 管道模式:只输出匹配行;文件模式:扫描文件,把每条命中登记成 KR²NL 条目(Enter 展开上下文 ±2 行) |
 | `HEAD` | `run HEAD [行数]` | 输出前 N 行(默认 10) |
 
 例子:
@@ -76,6 +76,7 @@ static inline int j_pipe_read(void *buf, int max)
 > cat DOCS/README.TXT | run UPPER | run HEAD 3
 > cat DOCS/README.TXT | run GREP the | run WC
 > ls BIN | run HEAD 5
+> run GREP the DOCS/EN.TXT   # 文件模式:命中行变成可选项
 ```
 
 ## 实现(内核侧)

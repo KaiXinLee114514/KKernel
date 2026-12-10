@@ -348,6 +348,55 @@ static inline unsigned long long j_rdtsc(void)
     return ((unsigned long long)hi << 32) | lo;
 }
 
+/* ---- KR²NL 可交互输出(M14b)----
+ * 用法(模式 1 —— 内核组件自己拼文本):
+ *     j_k2nl_begin();
+ *     for (...) {
+ *         j_k2nl_item_begin();          // 先标记这一行的起点
+ *         j_print("foo.txt");           // 把这一行打印出来
+ *         j_print("\n");                // 行尾可以在这里打,也可以最后统一
+ *         j_k2nl_add(K2NL_TYPE_CMD, "foo.txt", "cat foo.txt");
+ *     }
+ *     j_k2nl_commit();                  // 进菜单(↑↓/Enter/q)
+ *
+ * 模式 2 —— 文件命中行(grep):类型 FILE_LINE,action 用 "文件\x01行号",
+ *   Enter 时内核自己把文件读出来、显示命中行前后两行(不用外部命令)。
+ * 标签(label)应当就是打印在屏幕上的那串文本 —— 菜单高亮时按它原样重画。
+ */
+#define K2NL_TYPE_TEXT      0
+#define K2NL_TYPE_CMD       1
+#define K2NL_TYPE_FILE_LINE 2
+
+/* 32:开始一个可交互输出块(清空登记表) */
+static inline void j_k2nl_begin(void)
+{
+    int r;
+    KK_SYSCALL0(32, r);
+}
+
+/* 33:标记下一个条目的起点(先调它,再打印这一行) */
+static inline void j_k2nl_item_begin(void)
+{
+    int r;
+    KK_SYSCALL0(33, r);
+}
+
+/* 34:登记一个条目:type = K2NL_TYPE_*,label = 屏幕上的文本,action = 动作 */
+static inline void j_k2nl_add(int type, const char *label, const char *action)
+{
+    int r;
+    __asm__ volatile("int $0x30" : "=a"(r)
+                     : "a"(34), "b"(type), "S"(label), "D"(action)
+                     : "memory");
+}
+
+/* 35:提交并进入菜单(没有条目或 RC 里 k2nl = off 时什么都不做) */
+static inline void j_k2nl_commit(void)
+{
+    int r;
+    KK_SYSCALL0(35, r);
+}
+
 /* ---- 小小工具 ---- */
 static inline void j_newline(void)
 {

@@ -63,7 +63,7 @@ The goal is not immediate POSIX or existing-software-ecosystem compatibility; fi
 
 - 30+ built-in commands: `ls` `cd` `cat` `write` `cp` `mv` `rm` `mkdir` `rmdir` `run` `ps` `kill` `spawn` `shell` `clear` `info` `debug` `reboot` `uptime` `sleep` `date` `style` `pci` `usbdisk` `rc` `help`, etc.
 - **KR²NL interactive output** (M14a): a command can register its output lines as selectable items — `ls` turns into a keyboard-driven menu (↑/↓ choose, Enter opens: `cd` for directories, `cat` for files, `run` for `.BIN`; `q`/Esc quits). Plain output stays plain; set `k2nl = off` in `RC.CONF` to get the old behavior
-- Pipes `A | B` (up to 4 stages): the producer's screen output is captured by the kernel into a page-pool buffer, and the consumer reads it back via `int 0x30` function 17; bundled `WC` / `UPPER` / `GREP` / `HEAD` tools
+- Pipes `A | B` (up to 4 stages): the producer's screen output is captured by the kernel into a page-pool buffer, and the consumer reads it back via `int 0x30` function 17; bundled `WC` / `UPPER` / `GREP` / `HEAD` tools; `run GREP <pat> <file...>` scans files and turns every hit into a KR²NL item (Enter expands context)
 - When `write` / `cp` / `mv` hit an existing name, they prompt **R/D/O** (Rename / Don't write / Overwrite)
 - `RC.CONF` configures boot hostname / services / prompt style; an event ledger records the boot process and is queryable with `rc log`
 - Command history, line editing (backspace deletes a whole UTF-8 character), multi-line buffer

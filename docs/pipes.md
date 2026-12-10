@@ -58,7 +58,7 @@ Four small C programs, sources in `progs/`, built into `/BIN` automatically:
 |---|---|---|
 | `WC` | `run WC` | count lines/words/bytes on stdin: `54 lines 254 words 3241 bytes` |
 | `UPPER` | `run UPPER` | upper-case all of stdin |
-| `GREP` | `run GREP <substring>` | print only lines containing the substring (substring match, case-sensitive) |
+| `GREP` | `run GREP <substring>` / `run GREP <substring> <file...>` | pipe mode: print matching lines; file mode: scan files and register every hit as a KR²NL item (Enter expands ±2 lines of context) |
 | `HEAD` | `run HEAD [lines]` | print the first N lines (default 10) |
 
 Examples:
@@ -67,6 +67,7 @@ Examples:
 > cat DOCS/README.TXT | run UPPER | run HEAD 3
 > cat DOCS/README.TXT | run GREP the | run WC
 > ls BIN | run HEAD 5
+> run GREP the DOCS/EN.TXT   # file mode: hits become selectable items
 ```
 
 ## Implementation (Kernel Side)

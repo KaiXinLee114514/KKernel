@@ -617,7 +617,7 @@ visible), `1` picks the character (pinyin echo disappears), Enter submits (the
 status-bar URL contains `q=%E4%B8%AD` and the result page renders) and `q` quits
 back to a working shell `net` command, plus HTTPS via the BearSSL C module. It
 also asserts the built-in home page (`browse`/`view` with no argument -> `about:home`)
-and the 256 KiB receive buffer (`net` prints `cap 262144`). 71 assertions in total.
+and the 256 KiB receive buffer (`net` prints `cap 262144`). 74 assertions in total.
 
 ### Unsafe mode (`insecure on|off`)
 
