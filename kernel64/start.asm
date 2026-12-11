@@ -153,7 +153,9 @@ k64_bad_magic:
 %include "kernel64/ata.asm"
 %include "kernel64/font.asm"
 %include "kernel64/fat.asm"
+%include "kernel64/fatwrite.asm"
 %include "kernel64/shell.asm"
+%include "kernel64/fatcmd.asm"
 
 ; ===========================================================================
 ;  数据
@@ -231,6 +233,35 @@ fat_cur_name    dq 0
 fat_scan_dir    dd 0
 fat_found_clus  dd 0
 fat_found_size  dd 0
+; ---- FAT16 读写扩展状态 ----
+fat_fat_lba     dd 0
+fat_found_lba   dd 0
+fat_found_off   dd 0
+fat_free_lba    dd 0
+fat_free_off    dd 0
+fat_free_marker db 0
+fat_tmp_attr    db 0
+fat_tmp_start   dd 0
+fat_tmp_size    dd 0
+fat_tmp_dir     dd 0
+fat_tmp_data    dq 0
+fat_tmp_len     dd 0
+fat_tmp_raw     dq 0
+fat_tmp_first   dd 0
+fat_tmp_lba     dd 0
+fat_tmp_entry_lba dd 0
+fat_tmp_entry_off dd 0
+fat_cmd_name    times 13 db 0
+fat_cmd_name2   times 13 db 0
+fat_cmd_text    dq 0
+fat_cmd_len     dd 0
+rtc_sec         db 0
+rtc_min         db 0
+rtc_hour        db 0
+rtc_day         db 0
+rtc_mon         db 0
+rtc_year        db 0
+rtc_cent        db 0
 fat_path_a      times 13 db 0
 fat_path_b      times 13 db 0
 ; ---- FAT16(只读)缓冲区:一个当前扇区 + FAT 表副本 + 文件内容 ----
@@ -280,8 +311,15 @@ msg_help      db 'k64 commands:', 10,
               db '  echo   - echo <text>', 10,
               db '  clear  - clear the screen', 10,
               db '  ticks  - PIT tick count (100 Hz)', 10,
-              db '  ls     - list root directory (FAT16, read-only)', 10,
+              db '  ls     - list root directory (FAT16)', 10,
               db '  cat F  - print file F (8.3 name, e.g. cat README.TXT)', 10,
+              db '  write F T - write text T to file F (creates/replaces)', 10,
+              db '  touch F   - create an empty file', 10,
+              db '  mkdir D   - create a directory (one level)', 10,
+              db '  rm F      - delete a file', 10,
+              db '  rmdir D   - delete an empty directory', 10,
+              db '  cp S D    - copy file S to D', 10,
+              db '  date      - read CMOS RTC clock', 10,
               db '  reboot - reboot the machine', 10, 0
 msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
 msg_fat_data  db ' data LBA=', 0
@@ -324,6 +362,35 @@ name_ticks    db 'ticks', 0
 name_reboot   db 'reboot', 0
 name_ls       db 'ls', 0
 name_cat      db 'cat', 0
+name_write    db 'write', 0
+name_touch    db 'touch', 0
+name_mkdir    db 'mkdir', 0
+name_rm       db 'rm', 0
+name_rmdir    db 'rmdir', 0
+name_cp       db 'cp', 0
+name_date     db 'date', 0
+
+; ---- FAT16 写命令消息 ----
+msg_write_usage  db 'write: usage: write <file> <text>', 10, 0
+msg_write_usage2 db 'write: usage: write <file> <text>', 10, 0
+msg_write_ok     db 'write: OK ', 0
+msg_touch_usage  db 'touch: usage: touch <file>', 10, 0
+msg_touch_usage2 db 'touch: usage: touch <file>', 10, 0
+msg_touch_ok     db 'touch: OK ', 0
+msg_mkdir_usage  db 'mkdir: usage: mkdir <dir>', 10, 0
+msg_mkdir_ok     db 'mkdir: created ', 0
+msg_rm_usage     db 'rm: usage: rm <file>', 10, 0
+msg_rm_ok        db 'rm: removed ', 0
+msg_rmdir_usage  db 'rmdir: usage: rmdir <dir>', 10, 0
+msg_rmdir_ok     db 'rmdir: removed ', 0
+msg_cp_usage     db 'cp: usage: cp <src> <dst>', 10, 0
+msg_cp_ok        db 'cp: ', 0
+msg_cp_arrow     db ' -> ', 0
+msg_cmd_fail     db 'failed: ', 0
+msg_date         db 'date: ', 0
+msg_dash         db '-', 0
+msg_space        db ' ', 0
+msg_colon        db ':', 0
 
 ; ---- 8×16 ASCII 字模:经典 VGA437 点阵(从 VGA option ROM 提取)----
 ; 256 个字符 × 16 字节,ASCII 0x20-0x7E 直接用

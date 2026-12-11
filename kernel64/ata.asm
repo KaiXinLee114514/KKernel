@@ -168,3 +168,75 @@ ata_read_sector:
     pop rbx
     pop rax
     ret
+
+; ---------------------------------------------------------------------------
+;  ata_write_sector:eax = LBA28,rdi = 512 字节源缓冲区
+;  返回 CF=0 成功 / CF=1 失败;除标志位外寄存器全保留。
+;  (0x30 WRITE SECTORS;多扇区不用,理由同顶部注释)
+; ---------------------------------------------------------------------------
+ata_write_sector:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    mov ebx, eax                        ; 保存 LBA
+
+    call ata_delay400
+    call ata_wait_ready
+    jc .fail
+
+    mov dx, ATA_DRIVE
+    mov eax, ebx
+    shr eax, 24
+    and al, 0x0F
+    or  al, 0xE0
+    out dx, al
+    call ata_delay400
+
+    mov dx, ATA_SECCNT
+    mov al, 1
+    out dx, al
+
+    mov dx, ATA_LBA_LO
+    mov eax, ebx
+    out dx, al
+    mov dx, ATA_LBA_MID
+    mov eax, ebx
+    shr eax, 8
+    out dx, al
+    mov dx, ATA_LBA_HI
+    mov eax, ebx
+    shr eax, 16
+    out dx, al
+
+    mov dx, ATA_CMD
+    mov al, 0x30                        ; WRITE SECTORS
+    out dx, al
+
+    call ata_delay400
+    call ata_wait_drq
+    jc .fail
+
+    mov rsi, rdi                        ; 源缓冲
+    mov rcx, 256
+    mov dx, ATA_DATA
+    cld
+    rep outsw
+
+    call ata_delay400
+    call ata_wait_ready
+    jc .fail
+    clc
+    jmp .out
+.fail:
+    stc
+.out:
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret

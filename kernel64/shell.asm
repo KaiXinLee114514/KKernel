@@ -119,6 +119,34 @@ shell_execute:
     call str_eq64
     test eax, eax
     jnz .cat
+    lea rdi, [name_write]
+    call str_eq64
+    test eax, eax
+    jnz .write
+    lea rdi, [name_touch]
+    call str_eq64
+    test eax, eax
+    jnz .touch
+    lea rdi, [name_mkdir]
+    call str_eq64
+    test eax, eax
+    jnz .mkdir
+    lea rdi, [name_rm]
+    call str_eq64
+    test eax, eax
+    jnz .rm
+    lea rdi, [name_rmdir]
+    call str_eq64
+    test eax, eax
+    jnz .rmdir
+    lea rdi, [name_cp]
+    call str_eq64
+    test eax, eax
+    jnz .cp
+    lea rdi, [name_date]
+    call str_eq64
+    test eax, eax
+    jnz .date
     ; ---- 未知命令 ----
     lea rsi, [msg_unknown]
     call con_print
@@ -173,6 +201,28 @@ shell_execute:
 .cat_usage:
     lea rsi, [msg_cat_usage]
     call con_print
+    jmp .done
+
+.write:
+    call cmd_write
+    jmp .done
+.touch:
+    call cmd_touch
+    jmp .done
+.mkdir:
+    call cmd_mkdir
+    jmp .done
+.rm:
+    call cmd_rm
+    jmp .done
+.rmdir:
+    call cmd_rmdir
+    jmp .done
+.cp:
+    call cmd_cp
+    jmp .done
+.date:
+    call cmd_date
     jmp .done
 
 .info:

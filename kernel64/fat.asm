@@ -60,6 +60,12 @@ fat_init:
     jz .fail                            ; FAT12/FAT32 不归我们管
     mov [fat_size], ax
 
+    ; ---- FAT 表起始 LBA = 分区 + 保留扇区 ----
+    mov eax, FAT_PART_LBA
+    movzx ecx, word [fat_reserved]
+    add eax, ecx
+    mov [fat_fat_lba], eax
+
     ; ---- root_lba = part + reserved + num_fats * fat_size ----
     mov eax, FAT_PART_LBA
     movzx ecx, word [fat_reserved]
@@ -235,6 +241,7 @@ fat_scan_sector:
     jmp .cmp
 .found:
     mov [fat_lookup_attr], r8b
+    mov [fat_found_off], ecx
     movzx eax, word [sector_buf + rcx + 26]
     mov [fat_found_clus], eax
     mov eax, [sector_buf + rcx + 28]
@@ -281,6 +288,7 @@ fat_find_in_dir:
     jae .not_found
     mov eax, [fat_root_lba]
     add eax, ebx
+    mov [fat_found_lba], eax
     lea rdi, [sector_buf]
     call ata_read_sector
     jc .not_found
@@ -309,6 +317,7 @@ fat_find_in_dir:
     test r9d, r9d
     jz .next_cluster
     mov eax, r10d
+    mov [fat_found_lba], eax
     lea rdi, [sector_buf]
     call ata_read_sector
     jc .not_found
@@ -603,10 +612,17 @@ fat_cat:
     lea rdi, [sector_buf]
     call ata_read_sector
     jc .read_done
-    ; 拷贝本扇区(最多到 file_buf 剩余)
+    ; 拷贝本扇区(最多到 file_buf 剩余 / 文件剩余)
     mov eax, 32768
     sub eax, r10d
     mov ecx, 512
+    cmp ecx, eax
+    jbe .copy_cap
+    mov ecx, eax
+.copy_cap:
+    mov eax, ebp
+    sub eax, r10d
+    jbe .read_done
     cmp ecx, eax
     jbe .copy
     mov ecx, eax

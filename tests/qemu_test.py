@@ -1736,6 +1736,36 @@ def main() -> int:
                             wait_has("这个文件", 3.0),
                             "这个文件是给你改着玩的。用编辑器打开它:"))
 
+            # ---- FAT16 写入路径(M14-64):write / cat / mkdir / cp / ls / rm / rmdir / date ----
+            # 注意:test-k64 跑镜像副本(tests 里 copy 到 /tmp),写盘不会污染仓库镜像
+            k64_run("write TEST64.TXT hello64", 2.5)
+            results.append(("write:写文件(TEST64.TXT)",
+                            wait_has("write: OK TEST64.TXT", 6.0),
+                            "write: OK TEST64.TXT"))
+            k64_run("cat TEST64.TXT", 2.0)
+            results.append(("cat:读到刚写入的内容", has("hello64"), "hello64"))
+            k64_run("mkdir TESTDIR", 2.0)
+            results.append(("mkdir:建目录", has("mkdir: created TESTDIR"),
+                            "mkdir: created TESTDIR"))
+            k64_run("cp TEST64.TXT COPY64.TXT", 2.5)
+            results.append(("cp:复制文件", has("cp: TEST64.TXT -> COPY64.TXT"),
+                            "cp: TEST64.TXT -> COPY64.TXT"))
+            k64_run("ls", 2.5)
+            results.append(("ls:新文件/目录出现(TEST64.TXT/TESTDIR)",
+                            has("TEST64.TXT") and has("TESTDIR") and has("COPY64.TXT"),
+                            "ls: ... TEST64.TXT 11 / TESTDIR <DIR> / COPY64.TXT 11"))
+            k64_run("rm COPY64.TXT", 2.0)
+            k64_run("rmdir TESTDIR", 2.0)
+            k64_run("clear", 1.0)   # 旧屏还留着上一次 ls 的行,先清屏再断言"消失"
+            k64_run("ls", 2.5)
+            results.append(("rm/rmdir:删除后消失", wait_has("INCLUDE", 6.0)
+                            and not has("TESTDIR") and not has("COPY64.TXT"),
+                            "ls 里没有 TESTDIR / COPY64.TXT"))
+            k64_run("date", 1.5)
+            m = re.search(r"date:\s*(\d{4})-(\d{2})-(\d{2})", k64_text())
+            results.append(("date:CMOS RTC 打印日期", bool(m),
+                            "date: YYYY-MM-DD HH:MM:SS"))
+
             k64_run("ticks", 1.0)
             m = re.search(r"ticks:\s*(\d+)", k64_text())
             results.append(("ticks 计数(PIT 100 Hz)", bool(m) and int(m.group(1)) > 0,
