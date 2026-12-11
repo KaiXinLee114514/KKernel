@@ -142,3 +142,22 @@ tools/onekey_push.sh --branch dev --retry 8 --sleep 15
 token 只从环境变量 `GH_TOKEN` 读,**不写进 config、不落盘**。想长期免输入可以
 `git config --global credential.helper store`(明文存 `~/.git-credentials`),
 或者干脆每次拷进环境变量。
+
+## 8.11 语言选择约定（能用 C 就用 C，必须汇编才用汇编）
+
+从现在起 KKernel 的原则：**能用 C 写的都写 C，汇编只留给真正需要它的地方。**
+
+- **汇编**（`*.asm`）：引导扇区 / bootloader、长模式与 ring3 切换、GDT/IDT/TSS 桩、
+  上下文切换与返回路径、端口 I/O、中断入口桩，以及不能被重排/插桩的极短临界区
+  （比如上锁前后的 `cli/sti`）。凡是需要精确知道寄存器/栈布局的，都留在 `nasm`。
+- **C**（`progs/*.c`、`extensions/*/…`）：文件系统、网络、TLS、shell、用户程序、驱动的
+  协议层——即「差一位是 bug 而不是崩溃」的逻辑。移植现成模块（BearSSL、TCC、GREP）时
+  优先走 C 路线，并优先使用 `docs/c-programs.md` 里的 freestanding 子集：
+  定宽整数、不依赖编译器 runtime、只用 mini-libc。
+- **64 位侧**：目前内核仍是汇编，但同样的原则适用——新复杂逻辑应放进将来的 C 运行时，
+  而不是再写一个上千行的 `.asm` 模块。把 C 程序环境（TCC / minic / `int 0x30` 等价物）
+  移植到 `kernel64/`，是让这条约定真正可执行的下一步。
+
+理由：C 版本更容易保持正确（编译器会抓住 `mov`/`lea` 这类错误）、更容易在 32/64 位内核
+之间以及未来其它 CPU 上移植、也更容易被别人读懂；汇编只留在它能带来回报的地方——
+对 CPU 和 ABI 的精确控制。

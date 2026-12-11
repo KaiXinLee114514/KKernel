@@ -152,3 +152,27 @@ The token is read only from the `GH_TOKEN` environment variable; it is **never w
 never touches disk**. For long-term password-free pushes you can
 `git config --global credential.helper store` (stores `~/.git-credentials` in plain text), or just
 copy the token into the environment variable each time.
+
+## 8.11 Language policy (C first, assembly when necessary)
+
+KKernel's rule of thumb, from now on: **write everything in C when it can be written in C, and
+keep assembly for the places that genuinely need it.**
+
+- **Assembly** (`*.asm`): the boot sector / bootloader, the long-mode and ring-3 transitions,
+  the GDT/IDT/TSS stubs, context switches and return paths, port I/O, interrupt entry stubs,
+  and the tiny critical sections that must not be reordered or instrumented (e.g. `cli/sti`
+  around a lock). Everything that has to know exact register/stack layout stays in `nasm`.
+- **C** (`progs/*.c`, `extensions/*/…`): file systems, networking, TLS, the shell, user
+  programs, drivers' protocol layers — i.e. logic where an off-by-one is a bug, not a crash.
+  Prefer the C path when porting an existing module (BearSSL, TCC, GREP), and prefer the
+  freestanding subset used by `docs/c-programs.md`: fixed-width types, no compiler runtime
+  assumptions, mini-libc only.
+- **64-bit side**: the kernel is still assembly today, but the same policy applies — new
+  complex logic should go into the future C runtime there rather than a 1,000-line `.asm`
+  module. Porting the C program environment (`TCC`/`minic`/`int 0x30` equivalent) to
+  `kernel64/` is the natural next step that makes the policy practical.
+
+Why: the C version is easier to keep correct (the compiler catches the `mov`/`lea` class of
+bugs), easier to port between the 32-bit and 64-bit kernels and later to other CPUs, and easier
+for other people to read. Assembly stays where it gives something back: precise control of the
+CPU and the ABI.
