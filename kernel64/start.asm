@@ -135,6 +135,7 @@ k64_cs_ok:
 .fat_done:
     mov dword [con_fg], CON_COLOR_WHITE
 
+    call ime_init
     sti
     jmp shell_main
 
@@ -160,6 +161,8 @@ k64_bad_magic:
 %include "kernel64/fatwrite.asm"
 %include "kernel64/shell.asm"
 %include "kernel64/fatcmd.asm"
+%include "kernel64/ime.asm"
+%include "kernel64/vi.asm"
 
 ; ===========================================================================
 ;  数据
@@ -219,11 +222,14 @@ idt_desc:
     dq idt_table
 
 ; ---- 键盘 ----
-kbd_buf     times 256 db 0
+kbd_buf     times 256 dw 0
 kbd_head    dd 0
 kbd_tail    dd 0
 kbd_shift   db 0
 kbd_skip    db 0
+kbd_ext     db 0
+kbd_shift_down db 0
+kbd_shift_used db 0
 align 8
 ticks       dq 0
 
@@ -295,6 +301,25 @@ kb_map_lower:
     db 0,'\','z','x','c','v','b','n','m',',','.','/'               ; 2A-35
     db 0,'*',0,' '                                                 ; 36-39
     times 0x80 - 0x3A db 0
+; ---- 扩展键映射(E0 前缀之后的扫描码 → 0x100+ 键码)----
+kb_ext_map:
+    times 0x1C db 0
+    db 13                                ; 1C 小键盘回车
+    times 0x47 - 0x1D db 0
+    db 5                                 ; 47 Home(键码 0x105)
+    db 1                                 ; 48 Up(0x101)
+    db 8                                 ; 49 PgUp(0x108)
+    db 0                                 ; 4A
+    db 3                                 ; 4B Left(0x103)
+    db 0                                 ; 4C
+    db 4                                 ; 4D Right(0x104)
+    db 0                                 ; 4E
+    db 6                                 ; 4F End(0x106)
+    db 2                                 ; 50 Down(0x102)
+    db 9                                 ; 51 PgDn(0x109)
+    db 0                                 ; 52
+    db 7                                 ; 53 Del(0x107)
+    times 0x80 - 0x54 db 0
 kb_map_shift:
     db 0, 27, '!','@','#','$','%','^','&','*','(',')','_','+',8,9   ; 00-0F
     db 'Q','W','E','R','T','Y','U','I','O','P','{','}',10,0        ; 10-1D
@@ -331,6 +356,7 @@ msg_help      db 'k64 commands:', 10,
               db '  date      - read CMOS RTC clock', 10,
               db '  mt        - multithreading demo (yield/sleep/block)', 10,
               db '  ring3     - enter ring3 user mode via syscall (R 3 . G)', 10,
+              db '  vi F      - VI-like editor (Shift toggles pinyin IME)', 10,
               db '  reboot - reboot the machine', 10, 0
 msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
 msg_fat_data  db ' data LBA=', 0
@@ -382,6 +408,7 @@ name_cp       db 'cp', 0
 name_date     db 'date', 0
 name_mt       db 'mt', 0
 name_ring3    db 'ring3', 0
+name_vi       db 'vi', 0
 
 ; ---- FAT16 写命令消息 ----
 msg_write_usage  db 'write: usage: write <file> <text>', 10, 0

@@ -1791,6 +1791,51 @@ def main() -> int:
             k64_run("echo k2-mt-ok", 1.0)
             results.append(("mt 结束后 shell 正常", has("k2-mt-ok"), "echo k2-mt-ok → k2-mt-ok"))
 
+            # ---- VI 编辑器 + 拼音输入法(IME)----
+            k64_run("vi VITEST.TXT", 2.5)
+            _vi_open = wait_has("NORMAL", 8.0) and has("VITEST.TXT")
+            if not _vi_open:
+                shot.save("build/screen-vi-fail.png")
+            results.append(("vi:打开编辑器(NORMAL 模式/文件名/状态行)",
+                            _vi_open, "-- NORMAL -- VITEST.TXT 1:1 [IME OFF]"))
+            k64_run("i", 0.8)
+            results.append(("vi:i 进入 INSERT 模式", has("INSERT"), "-- INSERT --"))
+            mon.type_text("abc")     # 编辑器内输入不要回车
+            time.sleep(0.8)
+            rescan()
+            results.append(("vi:ASCII 输入 abc", has("abc"), "abc"))
+            # Shift 单独按放 = 切 IME
+            mon.sendkey("shift")
+            time.sleep(0.5)
+            rescan()
+            results.append(("vi:Shift 切换 IME 打开", has("IME ON"), "[IME ON]"))
+            mon.type_text("ni")
+            time.sleep(0.8)
+            rescan()
+            results.append(("vi:拼音候选(打 ni 出候选列表)",
+                            wait_has("pinyin: ni", 6.0) and has("page"),
+                            "pinyin: ni 1.你 2.尼 ... ,/. page 1/2"))
+            mon.sendkey("spc")   # 选第一个候选
+            time.sleep(0.8)
+            rescan()
+            mon.type_text("hao")
+            time.sleep(0.8)
+            mon.sendkey("spc")
+            time.sleep(0.8)
+            rescan()
+            mon.sendkey("esc")
+            time.sleep(0.5)
+            rescan()
+            k64_run(":wq", 2.5)
+            _vi_saved = wait_has("k64>", 10.0)
+            if not _vi_saved:
+                shot.save("build/screen-vi-save-fail.png")
+            results.append(("vi::wq 保存退出回 shell", _vi_saved, "k64>"))
+            k64_run("cat VITEST.TXT", 2.5)
+            results.append(("vi:cat 回读(ASCII+拼音上屏的中文)",
+                            has("abc") and wait_has("你好", 6.0),
+                            "abc你好"))
+
             # reboot:64 位内核用 0xCF9 复位,QEMU -no-reboot 下应当直接退出
             mon.type_text("reboot")
             mon.sendkey("ret")

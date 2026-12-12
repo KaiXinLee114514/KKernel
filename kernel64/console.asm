@@ -607,3 +607,109 @@ con_show_bootinfo:
     pop rsi
     pop rax
     ret
+
+; ---------------------------------------------------------------------------
+;  con_gotoxy:eax = 行(0 起), ebx = 列(0 起);越界自动 clamp。
+; ---------------------------------------------------------------------------
+con_gotoxy:
+    push rcx
+    test eax, eax
+    jns .row_ok
+    xor eax, eax
+.row_ok:
+    cmp eax, [con_rows]
+    jl .row_ok2
+    mov eax, [con_rows]
+    dec eax
+.row_ok2:
+    test ebx, ebx
+    jns .col_ok
+    xor ebx, ebx
+.col_ok:
+    cmp ebx, [con_cols]
+    jl .col_ok2
+    mov ebx, [con_cols]
+    dec ebx
+.col_ok2:
+    mov [con_row], eax
+    mov [con_col], ebx
+    pop rcx
+    ret
+
+; ---------------------------------------------------------------------------
+;  con_getpos:→ eax = 行, ebx = 列
+; ---------------------------------------------------------------------------
+con_getpos:
+    mov eax, [con_row]
+    mov ebx, [con_col]
+    ret
+
+; ---------------------------------------------------------------------------
+;  con_underline:在当前光标格底部画 2 像素底线(编辑器光标用)
+; ---------------------------------------------------------------------------
+con_underline:
+    push rax
+    push rdx
+    push rdi
+    mov eax, [con_row]
+    shl eax, 4
+    add eax, 14
+    imul eax, [lfb_pitch]
+    mov edx, [con_col]
+    shl edx, 5
+    add eax, edx
+    mov edi, [lfb_phys]
+    add edi, eax
+    mov eax, [con_fg]
+    mov [rdi + 0], eax
+    mov [rdi + 4], eax
+    mov [rdi + 8], eax
+    mov [rdi + 12], eax
+    mov [rdi + 16], eax
+    mov [rdi + 20], eax
+    mov [rdi + 24], eax
+    mov [rdi + 28], eax
+    mov edx, [lfb_pitch]
+    add edi, edx
+    mov [rdi + 0], eax
+    mov [rdi + 4], eax
+    mov [rdi + 8], eax
+    mov [rdi + 12], eax
+    mov [rdi + 16], eax
+    mov [rdi + 20], eax
+    mov [rdi + 24], eax
+    mov [rdi + 28], eax
+    pop rdi
+    pop rdx
+    pop rax
+    ret
+
+; ---------------------------------------------------------------------------
+;  con_clear_line:清当前整行(光标置行首)
+; ---------------------------------------------------------------------------
+con_clear_line:
+    push rax
+    push rbx
+    push rcx
+    mov eax, [con_row]
+    xor ebx, ebx
+    call con_gotoxy
+    mov ecx, [con_cols]
+    call con_clear_cells
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+
+; ---------------------------------------------------------------------------
+;  con_clear_eol:清光标到行尾
+; ---------------------------------------------------------------------------
+con_clear_eol:
+    push rcx
+    mov ecx, [con_cols]
+    sub ecx, [con_col]
+    jle .done
+    call con_clear_cells
+.done:
+    pop rcx
+    ret

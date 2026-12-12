@@ -19,6 +19,8 @@ shell_main:
     hlt
     call kbd_getc
     jc .line
+    cmp eax, 0x100
+    jae .line
     cmp al, 10
     je .enter
     cmp al, 8
@@ -147,6 +149,10 @@ shell_execute:
     call str_eq64
     test eax, eax
     jnz .date
+    lea rdi, [name_vi]
+    call str_eq64
+    test eax, eax
+    jnz .vi
     lea rdi, [name_mt]
     call str_eq64
     test eax, eax
@@ -231,6 +237,10 @@ shell_execute:
     jmp .done
 .date:
     call cmd_date
+    jmp .done
+
+.vi:
+    call cmd_vi
     jmp .done
 
 .mt:
@@ -367,37 +377,42 @@ str_eq64:
     ret
 
 ; ---------------------------------------------------------------------------
-;  kbd_put:al = 字符 → 环形缓冲(满了就丢)
+;  键盘环形缓冲:每个键一个 WORD(ASCII 0..127 / 特殊键 0x100+)
+; ---------------------------------------------------------------------------
+;  kbd_put:ax = 键码 → 环形缓冲(满了就丢)
 ; ---------------------------------------------------------------------------
 kbd_put:
     push rbx
     push rcx
-    movzx ebx, al
+    movzx ecx, ax
     mov eax, [kbd_tail]
-    lea ecx, [eax + 1]
-    and ecx, 0xFF
-    cmp ecx, [kbd_head]
+    mov ebx, eax
+    inc ebx
+    and ebx, 0xFF
+    cmp ebx, [kbd_head]
     je .done
-    mov [kbd_buf + rax], bl
-    mov [kbd_tail], ecx
+    mov [kbd_buf + rax * 2], cx
+    mov [kbd_tail], ebx
 .done:
     pop rcx
     pop rbx
     ret
 
 ; ---------------------------------------------------------------------------
-;  kbd_getc:取一个字符 → al;CF=1 表示没有(CF=0 表示取到了)
+;  kbd_getc:取一个键码 → eax;CF=1 表示没有(CF=0 表示取到了)
 ; ---------------------------------------------------------------------------
 kbd_getc:
     mov eax, [kbd_head]
     cmp eax, [kbd_tail]
     je .empty
     push rbx
+    push rdx
     mov ebx, eax
     lea edx, [eax + 1]
     and edx, 0xFF
     mov [kbd_head], edx
-    movzx eax, byte [kbd_buf + rbx]
+    movzx eax, word [kbd_buf + rbx * 2]
+    pop rdx
     pop rbx
     clc
     ret
@@ -406,13 +421,16 @@ kbd_getc:
     ret
 
 ; ---------------------------------------------------------------------------
-;  kbd_translate:al = set1 扫描码 → al = ASCII(0 = 忽略)
+;  kbd_translate:al = set1 扫描码 → eax = 键码(0 = 忽略)
+;    ASCII 0..127;特殊键 0x101..0x109;0x110 = 单独按一下 Shift(切输入法)
 ; ---------------------------------------------------------------------------
 kbd_translate:
     cmp al, 0xE0
-    je .skip_set
-    cmp byte [kbd_skip], 0
-    jne .skip_one
+    je .ext_pref
+    cmp al, 0xE1
+    je .ext_pref2
+    cmp byte [kbd_ext], 0
+    jne .ext_map
     cmp al, 0x2A
     je .shift_on
     cmp al, 0x36
@@ -423,6 +441,10 @@ kbd_translate:
     je .shift_off
     test al, 0x80
     jnz .none
+    cmp byte [kbd_shift_down], 0
+    je .map
+    mov byte [kbd_shift_used], 1
+.map:
     lea rbx, [kb_map_lower]
     cmp byte [kbd_shift], 0
     je .lookup
@@ -433,22 +455,44 @@ kbd_translate:
     ja .none
     movzx eax, byte [rbx + rax]
     ret
-.skip_set:
-    mov byte [kbd_skip], 1
-    xor eax, eax
-    ret
-.skip_one:
-    mov byte [kbd_skip], 0
-    xor eax, eax
-    ret
 .shift_on:
     mov byte [kbd_shift], 1
+    mov byte [kbd_shift_down], 1
+    mov byte [kbd_shift_used], 0
     xor eax, eax
     ret
 .shift_off:
     mov byte [kbd_shift], 0
+    cmp byte [kbd_shift_down], 0
+    je .none
+    mov byte [kbd_shift_down], 0
+    cmp byte [kbd_shift_used], 0
+    jne .none
+    mov eax, 0x110
+    ret
+.ext_pref:
+    mov byte [kbd_ext], 1
     xor eax, eax
     ret
+.ext_pref2:
+    mov byte [kbd_ext], 2
+    xor eax, eax
+    ret
+.ext_map:
+    cmp byte [kbd_ext], 2
+    je .ext_done
+    mov byte [kbd_ext], 0
+    test al, 0x80
+    jnz .none
+    movzx eax, al
+    lea rbx, [kb_ext_map]
+    movzx eax, byte [rbx + rax]
+    test eax, eax
+    jz .none
+    add eax, 0x100
+    ret
+.ext_done:
+    mov byte [kbd_ext], 0
 .none:
     xor eax, eax
     ret
