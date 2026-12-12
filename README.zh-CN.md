@@ -170,6 +170,7 @@ docs/        架构、踩坑、shell 命令、子系统文档
 | [docs/zh-CN/known-issues.md](docs/zh-CN/known-issues.md) | 已知限制与 flaky 测试说明 |
 | [docs/zh-CN/x64.md](docs/zh-CN/x64.md) | x86-64 start64：切长模式跑独立 64 位内核（GDT/IDT/PIT/键盘/LFB 控制台/shell + FAT16 读写 `ls`/`cat`/`write`/`mkdir`/`cp`/`rm`/`date`） |
 | [docs/zh-CN/design-multishell-cow.md](docs/zh-CN/design-multishell-cow.md) | 多 shell 虚拟控制台 + fork/内存 CoW 设计稿 |
+| [docs/zh-CN/ksc.md](docs/zh-CN/ksc.md) | KSC 系统调用设计草案：64 位现代 `syscall` ABI + 内核侧 C 运行时，新代码不再用 `int 0x30` |
 
 ## 已知限制
 

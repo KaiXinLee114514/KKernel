@@ -171,6 +171,7 @@ docs/        architecture, pitfalls, shell commands, subsystem docs
 | [docs/known-issues.md](docs/known-issues.md) | known limitations and flaky-test notes |
 | [docs/x64.md](docs/x64.md) | x86-64 start64: switch to long mode and run the independent 64-bit kernel (GDT/IDT/PIT/keyboard/LFB console/shell + FAT16 `ls`/`cat`/`write`/`mkdir`/`cp`/`rm`/`date`) |
 | [docs/design-multishell-cow.md](docs/design-multishell-cow.md) | multi-shell virtual console + fork/memory CoW design draft |
+| [docs/ksc.md](docs/ksc.md) | KSC system-call design draft: modern 64-bit `syscall` ABI + kernel-side C runtime, replacing `int 0x30` for new code |
 
 ## Known limitations
 
