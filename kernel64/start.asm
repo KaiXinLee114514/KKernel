@@ -104,6 +104,8 @@ k64_cs_ok:
     call pic_remap
     call pit_init
     call kbd_drain
+    call sched_init
+    call ksc_init
 
     ; ---- 横幅 ----
     mov dword [con_fg], CON_COLOR_GREEN
@@ -150,6 +152,8 @@ k64_bad_magic:
 ; ---------------------------------------------------------------------------
 %include "kernel64/console.asm"
 %include "kernel64/idt.asm"
+%include "kernel64/sched.asm"
+%include "kernel64/ksc.asm"
 %include "kernel64/ata.asm"
 %include "kernel64/font.asm"
 %include "kernel64/fat.asm"
@@ -161,11 +165,16 @@ k64_bad_magic:
 ;  数据
 ; ===========================================================================
 align 16
-; ---- 64 位 GDT:0x08 代码段(L=1) / 0x10 数据段 ----
+; ---- 64 位 GDT:0x08 内核代码 / 0x10 内核数据 / 0x18 用户数据(DPL3)
+;      / 0x20 用户代码(DPL3) / 0x28 TSS(运行时由 sched.asm 填 16 字节) ----
 k64_gdt:
     dq 0x0000000000000000
     dq 0x00AF9A000000FFFF
     dq 0x00CF92000000FFFF
+    dq 0x00CFF2000000FFFF
+    dq 0x00AFFA000000FFFF
+    dq 0
+    dq 0
 k64_gdt_end:
 k64_gdt_desc:
     dw k64_gdt_end - k64_gdt - 1
@@ -320,6 +329,8 @@ msg_help      db 'k64 commands:', 10,
               db '  rmdir D   - delete an empty directory', 10,
               db '  cp S D    - copy file S to D', 10,
               db '  date      - read CMOS RTC clock', 10,
+              db '  mt        - multithreading demo (yield/sleep/block)', 10,
+              db '  ring3     - enter ring3 user mode via syscall (R 3 . G)', 10,
               db '  reboot - reboot the machine', 10, 0
 msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
 msg_fat_data  db ' data LBA=', 0
@@ -369,6 +380,8 @@ name_rm       db 'rm', 0
 name_rmdir    db 'rmdir', 0
 name_cp       db 'cp', 0
 name_date     db 'date', 0
+name_mt       db 'mt', 0
+name_ring3    db 'ring3', 0
 
 ; ---- FAT16 写命令消息 ----
 msg_write_usage  db 'write: usage: write <file> <text>', 10, 0

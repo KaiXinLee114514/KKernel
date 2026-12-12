@@ -2,10 +2,20 @@
 
 # KSC — the KKernel system-call interface (design draft, v0.1)
 
-> **Status: design only, no code yet.** The 32-bit kernel keeps its frozen `int 0x30` API
-> (`docs/programs.md`); new interfaces are designed for the **64-bit** side and for the future
-> user mode. This document is the contract between programs and the kernel: syscall numbers,
-> calling convention, error values and the roadmap.
+> **Status: design draft v0.1; the first code exists.** The 32-bit kernel keeps its frozen
+> `int 0x30` API (`docs/programs.md`); new interfaces are designed for the **64-bit** side and
+> for the future user mode. This document is the contract between programs and the kernel:
+> syscall numbers, calling convention, error values and the roadmap.
+>
+> **Implemented so far (K2 bring-up, `kernel64/ksc.asm`):** TSS + ring3 entry (`ring3` demo
+> runs a raw syscall program: `write`, `sleep`, `exit`), `syscall`/`sysretq` via
+> `EFER.SCE`/`STAR`/`LSTAR`/`SFMASK` with a minimal dispatcher (`1`=write char, `2`=sleep(ms),
+> `3`=exit, `4`=getpid, `5`=write string), interrupt-safe return (`cli` before switching to
+> the user stack), user page mapped with U/S at PML4/PDPT/PD levels, and CPL3 faults kill only
+> the user thread. **Gotcha fixed during bring-up:** `STAR[47:32]` must be the kernel CS
+> (`0x08 << 32`); a wrong shift makes `syscall` load `CS=0`/`SS=8` (AMD does not validate the
+> selector — it "works" until an `iretq` later checks it and raises #GP). Per-process page
+> tables, more syscalls, `errno`, `vDSO` and the async ring are still open (K3–K5).
 
 ## 1. Why not `int 0x30` anymore
 

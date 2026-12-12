@@ -147,6 +147,14 @@ shell_execute:
     call str_eq64
     test eax, eax
     jnz .date
+    lea rdi, [name_mt]
+    call str_eq64
+    test eax, eax
+    jnz .mt
+    lea rdi, [name_ring3]
+    call str_eq64
+    test eax, eax
+    jnz .ring3
     ; ---- 未知命令 ----
     lea rsi, [msg_unknown]
     call con_print
@@ -223,6 +231,14 @@ shell_execute:
     jmp .done
 .date:
     call cmd_date
+    jmp .done
+
+.mt:
+    call cmd_mt
+    jmp .done
+
+.ring3:
+    call cmd_ring3
     jmp .done
 
 .info:

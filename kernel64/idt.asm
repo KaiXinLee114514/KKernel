@@ -52,6 +52,27 @@ exc_common:
     mov rsi, [rsp + 128]            ; error
     mov rdx, [rsp + 136]            ; RIP
     mov rcx, [rsp + 144]            ; CS
+    ; ring3 的异常只杀当前用户线程,不让整个内核停机
+    test ecx, 3
+    jz .halt
+    mov r15, rdi                    ; 向量号(留到打印后)
+    mov r14, rdx                    ; RIP(留到打印后)
+    mov r13, rsi                    ; 错误码(留到打印后)
+    lea rsi, [msg_exc_ring3]
+    call con_print
+    mov eax, r15d
+    call con_print_dec32
+    lea rsi, [msg_exc_ring3_b]
+    call con_print
+    mov eax, r14d
+    call con_print_hex32
+    lea rsi, [msg_exc_ring3_c]
+    call con_print
+    mov eax, r13d
+    call con_print_hex32
+    call con_newline
+    call sched_exit
+.halt:
     call exc_halt
 .hang:
     cli
@@ -127,10 +148,13 @@ irq_common:
     push r13
     push r14
     push r15
+    ; 先 EOI 再处理:irq_handler 里可能触发上下文切换(抢占),
+    ; 若 EOI 放在切换之后,本线程不在运行时 IRQ0 的 in-service 位会一直挂着,
+    ; 定时器就死了。两个 IRQ(timer/kbd)都挂主片,统一发 0x20。
+    mov al, 0x20
+    out 0x20, al
     mov rdi, [rsp + 120]            ; vector
     call irq_handler
-    mov al, 0x20                    ; EOI(都挂在主片)
-    out 0x20, al
     pop r15
     pop r14
     pop r13
@@ -147,6 +171,8 @@ irq_common:
     pop rbx
     pop rax
     add rsp, 16
+    ; 清掉 IRET 帧里可能残留的 RF/NT/VM 标志(RF=1 的 iretq 在某些情况下会 #GP)
+    and qword [rsp + 16], ~((1 << 16) | (1 << 17) | (1 << 14))
     iretq
 
 ; ---------------------------------------------------------------------------
@@ -160,6 +186,7 @@ irq_handler:
     ret
 .timer:
     inc qword [ticks]
+    call sched_tick
     ret
 .kbd:
     in al, 0x60
@@ -284,3 +311,11 @@ kbd_drain:
     pop rcx
     pop rax
     ret
+
+
+; ---------------------------------------------------------------------------
+;  ring3 异常提示(只在 exc_common 的 ring3 分支用)
+; ---------------------------------------------------------------------------
+msg_exc_ring3   db 'ring3: user thread faulted vec=', 0
+msg_exc_ring3_b db ' rip=0x', 0
+msg_exc_ring3_c db ' err=0x', 0

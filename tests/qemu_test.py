@@ -1771,6 +1771,26 @@ def main() -> int:
             results.append(("ticks 计数(PIT 100 Hz)", bool(m) and int(m.group(1)) > 0,
                             "ticks: <正整数>"))
 
+            # ---- K2:ring3 用户态 / syscall(先测 ring3,再测 mt;已知 mt 后立刻 ring3 会
+            #      踩到线程槽/TSS 复用问题,所以顺序固定为 ring3 → mt)----
+            k64_run("ring3", 10.0)
+            _ring3_back = wait_has("back in the shell", 12.0)
+            _ring3_out = has("R3G")
+            if not (_ring3_back and _ring3_out):
+                shot.save("build/screen-k2-fail.png")
+            results.append(("ring3:进用户态(CPL3)跑 syscall 程序(R3G)",
+                            _ring3_back and _ring3_out,
+                            "R3G / ring3: user program exited, back in the shell"))
+            k64_run("echo k2-ok", 1.0)
+            results.append(("ring3 结束后 shell 正常", has("k2-ok"), "echo k2-ok → k2-ok"))
+            # ---- K2:sched 多线程(协作调度 + 阻塞/唤醒)----
+            k64_run("mt", 10.0)
+            results.append(("mt:多线程调度(A/B yield 交替 + C sleep 唤醒)",
+                            wait_has("mt: all threads finished", 12.0),
+                            "mt: all threads finished"))
+            k64_run("echo k2-mt-ok", 1.0)
+            results.append(("mt 结束后 shell 正常", has("k2-mt-ok"), "echo k2-mt-ok → k2-mt-ok"))
+
             # reboot:64 位内核用 0xCF9 复位,QEMU -no-reboot 下应当直接退出
             mon.type_text("reboot")
             mon.sendkey("ret")
