@@ -21,7 +21,7 @@
 #  两条读盘路径都得有测试盯着(见 boot/boot.asm 开头的表)。
 #  异常处理同理 —— 不主动踩一脚,永远不知道 IDT 装对没有。
 #
-#  需要: nasm、qemu-system-i386、python3
+#  需要: nasm、qemu-system-i386(测试)/qemu-system-x86_64(交互运行,支持 start64)、python3
 #  改代码看: boot/boot.asm(引导)、kernel/*.asm(内核)
 # ============================================================================
 
@@ -31,7 +31,11 @@ UNIFONT_HEX ?= font/unifont-subset.hex
 UNIFONT_FULL ?= font/.cache/unifont_all.hex
 # 磁盘字库(完整 Unifont 抽出来的字形范围):ASCII/拉丁/希腊/标点/数学/箭头/几何/各类符号(颜文字素材) + CJK + 韩文 + 全角 + 部分 Emoji
 FULL_FONT_RANGES := 0x20-0x7E,0xA0-0xFF,0x2B0-0x2FF,0x370-0x3FF,0x2000-0x206F,0x2100-0x214F,0x2190-0x21FF,0x2200-0x22FF,0x2300-0x23FF,0x2500-0x257F,0x2580-0x259F,0x25A0-0x25FF,0x2600-0x26FF,0x2700-0x27BF,0x3000-0x30FF,0x3400-0x4DBF,0x4E00-0x9FFF,0xAC00-0xD7AF,0xFE30-0xFE4F,0xFE50-0xFE6F,0xFF00-0xFFEF,0xFFFD-0xFFFD,0x1F300-0x1F64F
-QEMU    := qemu-system-i386
+# 交互运行默认用 x86_64 模拟器:CPU 模型支持长模式(start64 才能进 64 位内核);
+# 32 位内核在 x86_64 模拟器里行为一致。测试脚本(tests/qemu_test.py)自己按用例选
+# i386/x86_64,不受这里影响。
+QEMU    ?= qemu-system-x86_64
+QEMU_CPU ?= -cpu qemu64
 BUILD   := build
 .DEFAULT_GOAL := all
 # 注释必须单独成行!写在同一行时,`#` 前面的空格会算进变量值,
@@ -401,7 +405,7 @@ $(TTY_IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel.bin $(CRT_TCC_OB
 
 hd: $(HDIMG)
 	@rm -f $(QMP_SOCK)
-	$(QEMU) -drive file=$(HDIMG),format=raw,if=ide,index=0 -boot c -qmp unix:$(QMP_SOCK),server,nowait $(RTC_ARG) $(USB_ARG)
+	$(QEMU) $(QEMU_CPU) -drive file=$(HDIMG),format=raw,if=ide,index=0 -boot c -qmp unix:$(QMP_SOCK),server,nowait $(RTC_ARG) $(USB_ARG)
 
 # ---------------------------------------------------------------------------
 #  FAT32 版镜像:同一个内核(BPB 自动认 FAT16/FAT32),只是分区格式不一样。
@@ -421,7 +425,7 @@ $(HD32IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel.bin $(CRT_TCC_OB
 
 hd32: $(HD32IMG)
 	@rm -f $(QMP_SOCK)
-	$(QEMU) -drive file=$(HD32IMG),format=raw,if=ide,index=0 -boot c -qmp unix:$(QMP_SOCK),server,nowait $(RTC_ARG) $(USB_ARG)
+	$(QEMU) $(QEMU_CPU) -drive file=$(HD32IMG),format=raw,if=ide,index=0 -boot c -qmp unix:$(QMP_SOCK),server,nowait $(RTC_ARG) $(USB_ARG)
 
 # ---------------------------------------------------------------------------
 #  扩展:不进默认构建/默认镜像的东西(现在就一个 vi)
@@ -442,7 +446,7 @@ $(EXT_IMG): $(EXT_BINS) $(HDIMG)
 ext-img: $(EXT_IMG)
 
 run-ext: $(EXT_IMG)
-	$(QEMU) -drive file=$(EXT_IMG),format=raw,if=ide,index=0 -boot c $(RTC_ARG)
+	$(QEMU) $(QEMU_CPU) -drive file=$(EXT_IMG),format=raw,if=ide,index=0 -boot c $(RTC_ARG)
 
 test-hd32: $(PROG_BINS) font/full-kkf.bin progs/README.TXT progs/NOTES.TXT
 	@echo "── FAT32 镜像:同一套内核,BPB 自动认 32 位 FAT ──"
@@ -464,16 +468,16 @@ $(DIV_IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel-div.bin tools/mk
 	python3 tools/mkimg.py $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel-div.bin $(DIV_IMG)
 
 run: $(IMG)
-	$(QEMU) -fda $(IMG) -boot a $(RTC_ARG)
+	$(QEMU) $(QEMU_CPU) -fda $(IMG) -boot a $(RTC_ARG)
 
 # 带自定义点阵字模的实验版(见 font/README.md;默认构建不启用)
 run-font:
 	$(MAKE) -B build/kernel.bin USE_CUSTOM_FONT=1
 	$(MAKE) $(IMG)
-	$(QEMU) -fda $(IMG) -boot a $(RTC_ARG)
+	$(QEMU) $(QEMU_CPU) -fda $(IMG) -boot a $(RTC_ARG)
 
 div: $(DIV_IMG)
-	$(QEMU) -fda $(DIV_IMG) -boot a $(RTC_ARG)
+	$(QEMU) $(QEMU_CPU) -fda $(DIV_IMG) -boot a $(RTC_ARG)
 
 # 从上游 .hex 重新生成字模 / 映射 / 文案(需要先下 unifont 的 .hex,见 font/README.md)
 # 从完整字库重新抽子集(需要先有 font/.cache/unifont_all.hex,见 font/README.md)
