@@ -5507,7 +5507,7 @@ msg_gm_minix db 27, '[1;32m', '> rm -rf /usr/src/minix', 27, '[0m', 10
     db "deleting Tanenbaum's lecture on microkernels... done", 10
     db 'replacing with Linux 0.01................... done', 10
     db 'recompiling the world....................... done', 10, 10
-    db 'note: history retconned. Linus was here.', 10, 0
+    db 'note: linux always better than it cuz itz aint for daily', 10, 0
 
 msg_gm_sysd db 27, '[1;31m', 'Systemd is NOT KISS at ALL!', 27, '[0m', 10
     db '( btw, I use Arch )', 10, 10
@@ -5525,7 +5525,7 @@ msg_gm_icant db '$ gcc hello.c -o hello', 10
     db ' #include <windows.h>', 10
     db '          ^~~~~~~~~~~', 10
     db 'compilation terminated.', 10
-    db 'hint: this is not Windows. That is the whole point.', 10, 0
+    db "P.S. the developers will kill you when you're making a ELF application", 10, 0
 
 msg_gm_distros db 'Linux distro tier list:', 10
     db 27, '[1;36m', '  Noob              ', 27, '[0m', ': Ubuntu, Mint', 10
@@ -5541,7 +5541,7 @@ msg_gm_arch_p1 db '$ sudo pacman -Syu', 10
     db 'CPU: 0 PID: 1 Comm: pacman Not tainted 6.9.0-arch1-1', 10, 0
 
 msg_gm_arch_p2 db 10, 'grub> ', 10
-    db '( that is how Arch does updates )', 10, 0
+    db '( that is why I dont use arch for devs )', 10, 0
 
 msg_help db \
     'help          show this list', 10, \

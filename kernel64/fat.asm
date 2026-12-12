@@ -353,85 +353,31 @@ fat_find_in_dir:
     ret
 
 ; ---------------------------------------------------------------------------
-;  fat_lookup:rsi = "FILE" 或 "DIR/FILE"(一层子目录)
+;  fat_lookup:rsi = "FILE" / "DIR/FILE" / "A/B/C/FILE"(任意层级)
 ;  返回 CF=0: eax=首簇, edx=大小, r8b=属性;CF=1: 没找到
 ; ---------------------------------------------------------------------------
 fat_lookup:
     push rsi
     push rdi
     push rcx
-    ; ---- 清路径缓冲 ----
-    lea rdi, [fat_path_a]
-    xor ecx, ecx
-.clr_a:
-    cmp ecx, 13
-    jae .clr_b
-    mov byte [rdi + rcx], 0
-    inc ecx
-    jmp .clr_a
-.clr_b:
-    lea rdi, [fat_path_b]
-    xor ecx, ecx
-.clr_loop:
-    cmp ecx, 13
-    jae .parse
-    mov byte [rdi + rcx], 0
-    inc ecx
-    jmp .clr_loop
-    ; ---- 解析:第一个 '/' 前是第一段,之后是第二段 ----
-.parse:
-    lea rdi, [fat_path_a]
-    xor ecx, ecx
-.parse1:
-    mov al, [rsi]
-    test al, al
-    jz .done_parse
-    cmp al, '/'
-    je .slash
-    cmp ecx, 12
-    jae .done_parse
-    mov [rdi + rcx], al
-    inc ecx
-    inc rsi
-    jmp .parse1
-.slash:
-    inc rsi
-    lea rdi, [fat_path_b]
-    xor ecx, ecx
-.parse2:
-    mov al, [rsi]
-    test al, al
-    jz .done_parse
-    cmp ecx, 12
-    jae .done_parse
-    mov [rdi + rcx], al
-    inc ecx
-    inc rsi
-    jmp .parse2
-.done_parse:
-    cmp byte [fat_path_a], 0
-    je .fail
-    ; ---- 先找第一段 ----
-    lea rsi, [fat_path_a]
-    xor eax, eax
-    call fat_find_in_dir
+    push r11
+    mov r11, rsi                    ; 保存路径(父目录解析后要重找叶子)
+    call fat_resolve_parent         ; → eax=父目录首簇, fat_path_b=叶子
     jc .fail
-    cmp byte [fat_path_b], 0
-    je .ok
-    ; ---- 还有第二段:第一段必须是目录 ----
-    mov r8b, [fat_lookup_attr]
-    test r8b, 0x10
-    jz .fail
-    mov eax, [fat_found_clus]
+    mov r10d, eax                   ; 父目录首簇
+    mov eax, r10d
     lea rsi, [fat_path_b]
     call fat_find_in_dir
     jc .fail
-.ok:
+    mov eax, [fat_found_clus]
+    mov edx, [fat_found_size]
+    mov r8b, [fat_lookup_attr]
     clc
     jmp .out
 .fail:
     stc
 .out:
+    pop r11
     pop rcx
     pop rdi
     pop rsi
@@ -606,14 +552,14 @@ fat_cat:
 .sector_loop:
     test r9d, r9d
     jz .next_cluster
-    cmp r10d, 32768
+    cmp r10d, FILE_MAX
     jae .read_done
     mov eax, r11d
     lea rdi, [sector_buf]
     call ata_read_sector
     jc .read_done
     ; 拷贝本扇区(最多到 file_buf 剩余 / 文件剩余)
-    mov eax, 32768
+    mov eax, FILE_MAX
     sub eax, r10d
     mov ecx, 512
     cmp ecx, eax
@@ -678,7 +624,7 @@ fat_cat:
 .nl:
     call con_newline
 .trunc:
-    cmp ebp, 32768
+    cmp ebp, FILE_MAX
     jbe .out
     lea rsi, [msg_truncated]
     call con_print

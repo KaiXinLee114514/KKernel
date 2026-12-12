@@ -345,8 +345,12 @@ fat_add_entry:
     ret
 
 ; ---------------------------------------------------------------------------
-;  fat_resolve_parent:rsi = 路径 → CF=0: eax=父目录首簇(0=根),rdi=叶子名
-;  只支持一层 '/':A/B。父名→fat_path_a,叶子→fat_path_b。
+;  ; ---------------------------------------------------------------------------
+;  ; ---------------------------------------------------------------------------
+;  fat_resolve_parent:rsi = 路径 → CF=0: eax=父目录首簇(0=根), 叶子名在 fat_path_b
+;  支持任意层级:A/B/C/FILE.TXT(逐段 fat_find_in_dir 下钻)。
+;  注意:fat_find_in_dir 会改写调用者寄存器,路径游标/当前目录放在
+;  fat_rp_cur / fat_rp_dir 内存里跨调用保存。
 ; ---------------------------------------------------------------------------
 fat_resolve_parent:
     push rsi
@@ -354,82 +358,68 @@ fat_resolve_parent:
     push rdx
     push r8
     push r9
-    mov [fat_tmp_raw], rsi          ; 原路径
-    xor r8d, r8d                    ; 0 = 根(无父)
-    mov r9, rsi                     ; 叶子起点(默认=原路径)
-.scan:
-    mov al, [rsi]
-    test al, al
-    jz .parsed
-    cmp al, '/'
-    jne .scan_next
-    mov r8d, 1
-    inc rsi
-    mov r9, rsi
-    jmp .scan_tail
-.scan_next:
-    inc rsi
-    jmp .scan
-.scan_tail:
-    mov al, [rsi]
-    test al, al
-    jz .parsed
-    inc rsi
-    jmp .scan_tail
-.parsed:
-    ; ---- 拷贝叶子 ----
-    lea rdi, [fat_path_b]
-    mov rsi, r9
-    xor ecx, ecx
-.leaf_copy:
-    mov al, [rsi]
-    test al, al
-    jz .leaf_ok
-    cmp ecx, 12
-    jae .leaf_ok
-    mov [rdi + rcx], al
-    inc rcx
-    inc rsi
-    jmp .leaf_copy
-.leaf_ok:
-    mov byte [rdi + rcx], 0
-    test r8d, r8d
-    jz .root
-    ; ---- 拷贝父名 ----
-    mov rsi, [fat_tmp_raw]
+    push r10
+    push r11
+    mov [fat_rp_cur], rsi
+    mov dword [fat_rp_dir], 0       ; 根目录
+.comp_loop:
+    mov r8, [fat_rp_cur]
+.skip_slash:
+    cmp byte [r8], '/'
+    jne .no_lead
+    inc r8
+    mov [fat_rp_cur], r8
+    jmp .skip_slash
+.no_lead:
+    cmp byte [r8], 0
+    je .fail
     lea rdi, [fat_path_a]
     xor ecx, ecx
-.parent_copy:
-    mov al, [rsi]
+.copy_comp:
+    mov al, [r8]
     test al, al
-    jz .parent_ok
+    jz .last_comp
     cmp al, '/'
-    je .parent_ok
+    je .more_comp
     cmp ecx, 12
-    jae .parent_ok
+    jae .fail                       ; 组件太长(8.3 上限)
     mov [rdi + rcx], al
     inc rcx
-    inc rsi
-    jmp .parent_copy
-.parent_ok:
+    inc r8
+    jmp .copy_comp
+.more_comp:
     mov byte [rdi + rcx], 0
+    inc r8
+    mov [fat_rp_cur], r8
+    mov eax, [fat_rp_dir]
     lea rsi, [fat_path_a]
-    xor eax, eax
     call fat_find_in_dir
     jc .fail
     mov al, [fat_lookup_attr]
     test al, 0x10
     jz .fail
     mov eax, [fat_found_clus]
-    clc
-    jmp .out
-.root:
-    xor eax, eax
+    mov [fat_rp_dir], eax
+    jmp .comp_loop
+.last_comp:
+    mov byte [rdi + rcx], 0
+    lea rsi, [fat_path_a]
+    lea rdi, [fat_path_b]
+    xor ecx, ecx
+.copy_leaf:
+    mov al, [rsi + rcx]
+    mov [rdi + rcx], al
+    inc ecx
+    test al, al
+    jnz .copy_leaf
+    mov eax, [fat_rp_dir]
     clc
     jmp .out
 .fail:
     stc
 .out:
+    pop r11
+    pop r10
     pop r9
     pop r8
     pop rdx

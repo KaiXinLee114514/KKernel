@@ -1766,6 +1766,19 @@ def main() -> int:
             results.append(("date:CMOS RTC 打印日期", bool(m),
                             "date: YYYY-MM-DD HH:MM:SS"))
 
+            # ---- 多级目录(任意深度):mkdir/write/cat ----
+            k64_run("mkdir MT", 1.2)
+            k64_run("mkdir MT/A", 1.2)
+            k64_run("mkdir MT/A/B", 1.2)
+            results.append(("mkdir:多级目录 MT/A/B 创建",
+                            has("mkdir: created MT/A/B"), "mkdir: created MT/A/B"))
+            k64_run("write MT/A/B/DEEP.TXT deep-ok", 2.5)
+            results.append(("write:多级路径写文件(输出行 OCR 长路径易错,拆开断言)",
+                            has("write: OK") and has("DEEP"),
+                            "write: OK MT/A/B/DEEP.TXT"))
+            k64_run("cat MT/A/B/DEEP.TXT", 2.5)
+            results.append(("cat:多级路径读文件(任意深度)", has("deep-ok"), "deep-ok"))
+
             k64_run("ticks", 1.0)
             m = re.search(r"ticks:\s*(\d+)", k64_text())
             results.append(("ticks 计数(PIT 100 Hz)", bool(m) and int(m.group(1)) > 0,

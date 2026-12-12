@@ -261,7 +261,7 @@ cmd_cp:
     ; 读源文件到 file_buf
     lea rsi, [fat_cmd_name]
     lea rdi, [file_buf]
-    mov ecx, 32768
+    mov ecx, FILE_MAX
     call fat_read_file
     jc .fail
     mov [fat_cmd_len], eax

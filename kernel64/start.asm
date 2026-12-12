@@ -20,6 +20,7 @@
 
 BOOT_INFO64 equ 0x0300F000      ; 32 位侧填的 boot_info
 K64I_MAGIC  equ 0x4934364B      ; 'K64I'(小端)
+FILE_MAX    equ 262144          ; 大文件缓冲/单个文件上限(256 KiB,放 .bss 不占 K64.BIN)
 
 ; 颜色(BGR0 32bpp:0x00RRGGBB)
 CON_COLOR_WHITE equ 0x00FFFFFF
@@ -279,13 +280,13 @@ rtc_year        db 0
 rtc_cent        db 0
 fat_path_a      times 13 db 0
 fat_path_b      times 13 db 0
+fat_rp_cur      dq 0            ; fat_resolve_parent 路径游标
+fat_rp_dir      dd 0            ; fat_resolve_parent 当前目录首簇
 ; ---- FAT16(只读)缓冲区:一个当前扇区 + FAT 表副本 + 文件内容 ----
 align 16
 sector_buf      times 512 db 0
 align 16
 fat_buf         times 16384 db 0
-align 16
-file_buf        times 32768 db 0
 fat_namebuf     times 11 db ' '
 
 ; ---- shell ----
@@ -437,3 +438,8 @@ msg_colon        db ':', 0
 align 16
 vga437_8x16:
     incbin "kernel64/vga437.bin"
+
+; ---- 大文件缓冲:放 .bss(不写入 K64.BIN,BIN 体积不涨)----
+section .bss
+align 16
+file_buf        resb FILE_MAX

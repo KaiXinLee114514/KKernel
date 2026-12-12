@@ -12,7 +12,7 @@
 ;           :e <file> 打开  :w <file> 另存
 ; ============================================================================
 
-VI_MAX        equ 32768
+VI_MAX        equ 262144          ; 256 KiB(支持大文件)
 VI_TEXT_ROWS  equ 23          ; 0..22 文本区;23 状态行;24 命令行/IME 行
 VI_MODE_NORMAL equ 0
 VI_MODE_INSERT equ 1
