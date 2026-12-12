@@ -81,14 +81,28 @@ vi_cur_pos:
     movzx edx, byte [vi_buf + rcx]
     cmp edx, 10
     je .nl
+    cmp edx, 0x80
+    jb .ascii
+    cmp edx, 0xC0
+    jb .ascii              ; 续字节(异常)按 ASCII
     cmp edx, 0xE0
-    jae .wide
-    inc ebx
-    inc ecx
+    jb .w2
+    cmp edx, 0xF0
+    jb .w3
+    add ebx, 2
+    add ecx, 4
     jmp .scan
-.wide:
+.w2:
+    inc ebx
+    add ecx, 2
+    jmp .scan
+.w3:
     add ebx, 2
     add ecx, 3
+    jmp .scan
+.ascii:
+    inc ebx
+    inc ecx
     jmp .scan
 .nl:
     inc eax
@@ -161,14 +175,28 @@ vi_col_to_off:
     movzx eax, byte [vi_buf + rsi]
     cmp eax, 10
     je .done
+    cmp eax, 0x80
+    jb .one
+    cmp eax, 0xC0
+    jb .one
     cmp eax, 0xE0
-    jae .wide
-    inc edx
-    inc esi
+    jb .two
+    cmp eax, 0xF0
+    jb .three
+    add edx, 2
+    add esi, 4
     jmp .loop
-.wide:
+.two:
+    inc edx
+    add esi, 2
+    jmp .loop
+.three:
     add edx, 2
     add esi, 3
+    jmp .loop
+.one:
+    inc edx
+    inc esi
     jmp .loop
 .done:
     mov eax, esi
@@ -202,8 +230,22 @@ vi_draw_char:
     movzx r10d, byte [vi_buf + rax]
     mov dword [vi_draw_len], 1
     mov dword [vi_draw_w], 1
+    cmp r10d, 0x80
+    jb .have             ; ASCII
+    cmp r10d, 0xC0
+    jb .have             ; 续字节(异常)按 1 字节
     cmp r10d, 0xE0
-    jb .have
+    jb .len2             ; 2 字节 UTF-8 → 宽 1
+    cmp r10d, 0xF0
+    jb .len3             ; 3 字节 → 宽 2
+    mov dword [vi_draw_len], 4
+    mov dword [vi_draw_w], 2
+    jmp .have
+.len2:
+    mov dword [vi_draw_len], 2
+    mov dword [vi_draw_w], 1
+    jmp .have
+.len3:
     mov dword [vi_draw_len], 3
     mov dword [vi_draw_w], 2
 .have:
@@ -283,6 +325,19 @@ vi_render:
     push r11
     call con_clear
     mov dword [con_fg], 0x00FFFFFF
+    ; 防御:vi_len/vi_cur 若被写坏(越界/下溢),重置成安全值,避免渲染扫描越界内存
+    mov eax, [vi_len]
+    cmp eax, VI_MAX
+    jbe .len_sane
+    mov dword [vi_len], 0
+    mov dword [vi_cur], 0
+.len_sane:
+    mov eax, [vi_cur]
+    cmp eax, [vi_len]
+    jbe .cur_sane
+    mov eax, [vi_len]
+    mov [vi_cur], eax
+.cur_sane:
     ; 当前光标位置
     call vi_cur_pos
     mov [vi_curline], eax
@@ -606,6 +661,17 @@ vi_del_range:
     jz .done
     mov r8d, ecx
     mov r9d, esi
+    ; 防御:start 必须 <vi_len;删除长度不得超过剩余字节(防止 vi_len 下溢)
+    cmp r9d, [vi_len]
+    jae .done
+    mov eax, [vi_len]
+    sub eax, r9d
+    cmp r8d, eax
+    jbe .len_ok
+    mov r8d, eax
+.len_ok:
+    test r8d, r8d
+    jz .done
     mov ebx, [vi_len]
     ; 目标 = start, 源 = start+len, 长度 = vi_len-(start+len)
     mov rdx, r9
@@ -700,8 +766,20 @@ vi_del_char:
     mov esi, eax
     movzx ebx, byte [vi_buf + rax]
     mov ecx, 1
-    cmp ebx, 0xE0
+    cmp ebx, 0x80
     jb .go
+    cmp ebx, 0xC0
+    jb .go
+    cmp ebx, 0xE0
+    jb .len2
+    cmp ebx, 0xF0
+    jb .len3
+    mov ecx, 4
+    jmp .go
+.len2:
+    mov ecx, 2
+    jmp .go
+.len3:
     mov ecx, 3
 .go:
     call vi_del_range
@@ -824,8 +902,20 @@ vi_move_right:
     cmp eax, [vi_len]
     jae .done
     movzx edx, byte [vi_buf + rax]
-    cmp edx, 0xE0
+    cmp edx, 0x80
     jb .one
+    cmp edx, 0xC0
+    jb .one
+    cmp edx, 0xE0
+    jb .two
+    cmp edx, 0xF0
+    jb .three
+    add eax, 4
+    jmp .set
+.two:
+    add eax, 2
+    jmp .set
+.three:
     add eax, 3
     jmp .set
 .one:
