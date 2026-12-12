@@ -8,8 +8,9 @@
 >
 > **已实现部分（K2 起步，`kernel64/ksc.asm`）**：TSS + ring3 入口（`ring3` 演示跑原生 syscall
 > 程序 `write`/`sleep`/`exit`），`syscall`/`sysretq` 用 `EFER.SCE`/`STAR`/`LSTAR`/`SFMASK`
-> 配好，最小分发器（`1`=写字符、`2`=sleep(ms)、`3`=exit、`4`=getpid、`5`=写字符串），中断安全
-> 返回（切用户栈前 `cli`），用户页在 PML4/PDPT/PD 每一级都置 U/S，CPL3 异常只杀当前用户线程。
+> 配好，第一版分发器（`1`=write(fd,buf,len)：fd 1/2、用户缓冲校验、返回字节数或 `-EBADF`/`-EFAULT`；
+> `39`=getpid；`60`=exit(code)；`0x400`=sleep(ms) 扩展；未知号 `-ENOSYS`），中断安全返回
+> （切用户栈前 `cli`），用户页在 PML4/PDPT/PD 每一级都置 U/S，CPL3 异常只杀当前用户线程。
 > **踩过的坑**：`STAR[47:32]` 必须是内核 CS（`0x08 << 32`），位移写错会让 `syscall` 加载
 > `CS=0`/`SS=8`（AMD 不校验选择子，直到后面 `iretq` 校验时才 #GP）。每进程页表、更多系统调用、
 > errno、vDSO、异步环仍待做（K3–K5）。

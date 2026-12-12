@@ -8,11 +8,12 @@
 > syscall numbers, calling convention, error values and the roadmap.
 >
 > **Implemented so far (K2 bring-up, `kernel64/ksc.asm`):** TSS + ring3 entry (`ring3` demo
-> runs a raw syscall program: `write`, `sleep`, `exit`), `syscall`/`sysretq` via
-> `EFER.SCE`/`STAR`/`LSTAR`/`SFMASK` with a minimal dispatcher (`1`=write char, `2`=sleep(ms),
-> `3`=exit, `4`=getpid, `5`=write string), interrupt-safe return (`cli` before switching to
-> the user stack), user page mapped with U/S at PML4/PDPT/PD levels, and CPL3 faults kill only
-> the user thread. **Gotcha fixed during bring-up:** `STAR[47:32]` must be the kernel CS
+> runs a raw syscall program), `syscall`/`sysretq` via `EFER.SCE`/`STAR`/`LSTAR`/`SFMASK`
+> with the **first dispatcher version**: `1`=write(fd, buf, len) (fd 1/2, user-buffer
+> validation, returns the count or `-EBADF` resp. `-EFAULT`), `39`=getpid, `60`=exit(code),
+> `0x400`=sleep(ms) extension, unknown numbers `-ENOSYS`; interrupt-safe return (`cli` before
+> switching to the user stack), user page mapped with U/S at PML4/PDPT/PD levels, and CPL3
+> faults kill only the user thread. **Gotcha fixed during bring-up:** `STAR[47:32]` must be the kernel CS
 > (`0x08 << 32`); a wrong shift makes `syscall` load `CS=0`/`SS=8` (AMD does not validate the
 > selector — it "works" until an `iretq` later checks it and raises #GP). Per-process page
 > tables, more syscalls, `errno`, `vDSO` and the async ring are still open (K3–K5).

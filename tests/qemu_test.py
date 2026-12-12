@@ -1775,7 +1775,7 @@ def main() -> int:
             #      踩到线程槽/TSS 复用问题,所以顺序固定为 ring3 → mt)----
             k64_run("ring3", 10.0)
             _ring3_back = wait_has("back in the shell", 12.0)
-            _ring3_out = has("R3G")
+            _ring3_out = has("R3G1E")   # R/3/G 写成功 + getpid=1 + EBADF 触发的 E
             if not (_ring3_back and _ring3_out):
                 shot.save("build/screen-k2-fail.png")
             results.append(("ring3:进用户态(CPL3)跑 syscall 程序(R3G)",

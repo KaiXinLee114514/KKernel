@@ -23,6 +23,7 @@ MSR_SFMASK      equ 0xC0000084
 
 USER_CODE       equ 0x04000000
 USER_STACK_TOP  equ 0x041FF000
+USER_END        equ 0x04200000
 
 ; ---------------------------------------------------------------------------
 ;  ksc_init:配置 syscall MSR
@@ -100,46 +101,75 @@ syscall_entry:
 ;  ksc_dispatch:rax=调用号,rdi/rsi/rdx/r10/r8/r9=参数 → rax=返回值
 ; ---------------------------------------------------------------------------
 ksc_dispatch:
+    ; KSC v0.1:1=write(fd,buf,len) 39=getpid 60=exit(code) 0x400=sleep(ms)
+    ; 返回值:rax >= 0 成功;rax < 0 = -errno
     cmp rax, 1
     je .write
-    cmp rax, 2
-    je .sleep
-    cmp rax, 3
-    je .exit
-    cmp rax, 4
+    cmp rax, 39
     je .getpid
-    cmp rax, 5
-    je .wstr
-    mov rax, -1
+    cmp rax, 60
+    je .exit
+    cmp rax, 0x400
+    je .sleep
+    mov rax, -38                    ; -ENOSYS
     ret
-.write:
-    mov eax, edi                   ; 取低 8 位字符
+
+.write:                             ; rdi=fd, rsi=buf, rdx=len
+    cmp rdi, 1
+    je .w_ok
+    cmp rdi, 2
+    je .w_ok
+    mov rax, -9                     ; -EBADF
+    ret
+.w_ok:
+    mov r8, rsi
+    mov r9, rdx
+    cmp rsi, USER_CODE
+    jb .w_efault
+    lea rax, [rsi + rdx]
+    cmp rax, USER_END
+    ja .w_efault
+.w_loop:
+    test r9, r9
+    jz .w_done
+    movzx eax, byte [r8]
     call con_putc
+    inc r8
+    dec r9
+    jmp .w_loop
+.w_done:
+    mov rax, rdx
+    ret
+.w_efault:
+    mov rax, -14                    ; -EFAULT
+    ret
+
+.getpid:
+    mov eax, 1
+    ret
+
+.sleep:                             ; rdi=毫秒(0..60000)
+    cmp rdi, 100
+    jbe .sl_zero
+    cmp rdi, 60000
+    jbe .sl_ok
+    mov rdi, 60000
+.sl_ok:
+    call sched_sleep
+.sl_zero:
     xor eax, eax
     ret
-.sleep:
-    call sched_sleep               ; rdi = 毫秒
-    xor eax, eax
-    ret
-.exit:
+
+.exit:                              ; rdi=退出码(暂不向外传递)
     lea rsi, [msg_ring3_exit]
     call con_print
     mov dword [ring3_done], 1
-    ; 唤醒等待的 shell 线程
     mov rdi, [ring3_waiter]
     test rdi, rdi
     jz .no_waiter
     call sched_wake
 .no_waiter:
-    call sched_exit                ; 不返回
-    xor eax, eax
-    ret
-.getpid:
-    mov eax, 1
-    ret
-.wstr:
-    mov rsi, rsi                   ; 用户态字符串(恒等映射,直接读)
-    call con_print
+    call sched_exit                 ; 不返回
     xor eax, eax
     ret
 
@@ -249,28 +279,67 @@ cmd_ring3:
 ;  用户程序(机器码,贴到 0x04000000)
 ;  R → 3 → sleep(1000) → G → exit
 ; ===========================================================================
+%macro USYSCALL 0
+    db 0x0F, 0x05                   ; syscall(NASM bin 输出不认 sys* 助记符)
+%endmacro
+
 user_prog:
-    ; mov rax,1 ; mov rdi,'R' ; syscall
-    db 0x48, 0xB8, 0x01, 0, 0, 0, 0, 0, 0, 0
-    db 0x48, 0xBF, 0x52, 0, 0, 0, 0, 0, 0, 0
-    db 0x0F, 0x05
-    ; mov rax,1 ; mov rdi,'3' ; syscall
-    db 0x48, 0xB8, 0x01, 0, 0, 0, 0, 0, 0, 0
-    db 0x48, 0xBF, 0x33, 0, 0, 0, 0, 0, 0, 0
-    db 0x0F, 0x05
-    ; mov rax,2 ; mov rdi,1000 ; syscall
-    db 0x48, 0xB8, 0x02, 0, 0, 0, 0, 0, 0, 0
-    db 0x48, 0xBF, 0xE8, 0x03, 0, 0, 0, 0, 0, 0
-    db 0x0F, 0x05
-    ; mov rax,1 ; mov rdi,'G' ; syscall
-    db 0x48, 0xB8, 0x01, 0, 0, 0, 0, 0, 0, 0
-    db 0x48, 0xBF, 0x47, 0, 0, 0, 0, 0, 0, 0
-    db 0x0F, 0x05
-    ; mov rax,3 ; syscall (exit)
-    db 0x48, 0xB8, 0x03, 0, 0, 0, 0, 0, 0, 0
-    db 0x0F, 0x05
-    ; jmp $
-    db 0xEB, 0xFE
+    ; write(1, "R", 1)
+    mov rax, 1
+    mov rdi, 1
+    lea rsi, [rel ustr_R]
+    mov rdx, 1
+    USYSCALL
+    ; write(1, "3", 1)
+    mov rax, 1
+    mov rdi, 1
+    lea rsi, [rel ustr_3]
+    mov rdx, 1
+    USYSCALL
+    ; sleep(1000ms) — KSC 扩展 0x400
+    mov rax, 0x400
+    mov rdi, 1000
+    USYSCALL
+    ; write(1, "G", 1)
+    mov rax, 1
+    mov rdi, 1
+    lea rsi, [rel ustr_G]
+    mov rdx, 1
+    USYSCALL
+    ; getpid() → 打印数字
+    mov rax, 39
+    USYSCALL
+    add al, '0'
+    mov [rel ubuf], al
+    mov rax, 1
+    mov rdi, 1
+    lea rsi, [rel ubuf]
+    mov rdx, 1
+    USYSCALL
+    ; write(99,"E",1) 应失败 -EBADF;确认是 -9 再打一个 E
+    mov rax, 1
+    mov rdi, 99
+    lea rsi, [rel ustr_E]
+    mov rdx, 1
+    USYSCALL
+    cmp rax, -9
+    jne .skip_e
+    mov rax, 1
+    mov rdi, 1
+    lea rsi, [rel ustr_E]
+    mov rdx, 1
+    USYSCALL
+.skip_e:
+    ; exit(0)
+    mov rax, 60
+    xor rdi, rdi
+    USYSCALL
+    jmp $
+ustr_R: db 'R'
+ustr_3: db '3'
+ustr_G: db 'G'
+ustr_E: db 'E'
+ubuf:   db 0
 user_prog_end:
 
 ; ===========================================================================
