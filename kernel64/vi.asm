@@ -13,7 +13,7 @@
 ; ============================================================================
 
 VI_MAX        equ 262144          ; 256 KiB(支持大文件)
-VI_TEXT_ROWS  equ 23          ; 0..22 文本区;23 状态行;24 命令行/IME 行
+VI_TEXT_ROWS  equ 23          ; 默认值(实际按屏幕高度在 cmd_vi 里算:con_rows-2)
 VI_MODE_NORMAL equ 0
 VI_MODE_INSERT equ 1
 VI_MODE_CMD    equ 2
@@ -30,6 +30,7 @@ vi_len     dd 0
 vi_cur     dd 0
 vi_mode    dd 0
 vi_topline dd 0
+vi_text_rows dd 23           ; 文本区行数(状态行=vi_text_rows, 命令行=vi_text_rows+1)
 vi_curline dd 0
 vi_curcol  dd 0
 vi_dirty   dd 0
@@ -293,16 +294,18 @@ vi_render:
     mov [vi_topline], eax
 .chk_bottom:
     mov edx, [vi_topline]
-    add edx, VI_TEXT_ROWS
+    add edx, [vi_text_rows]
     cmp eax, edx
     jl .rows
     mov edx, eax
-    sub edx, VI_TEXT_ROWS - 1
+    mov ecx, [vi_text_rows]
+    dec ecx
+    sub edx, ecx
     mov [vi_topline], edx
 .rows:
     xor r10d, r10d
 .row_loop:
-    cmp r10d, VI_TEXT_ROWS
+    cmp r10d, [vi_text_rows]
     jae .status
     mov eax, [vi_topline]
     add eax, r10d
@@ -339,7 +342,7 @@ vi_render:
     jmp .row_loop
 .status:
     ; ---- 状态行 ----
-    mov eax, VI_TEXT_ROWS
+    mov eax, [vi_text_rows]
     xor ebx, ebx
     call con_gotoxy
     call con_clear_line
@@ -402,7 +405,8 @@ vi_render:
     call con_print
 .prompt:
     ; ---- 第 24 行:命令行 / IME 候选 / 消息 ----
-    mov eax, VI_TEXT_ROWS + 1
+    mov eax, [vi_text_rows]
+    inc eax
     xor ebx, ebx
     call con_gotoxy
     call con_clear_line
@@ -424,7 +428,8 @@ vi_render:
     je .check_msg
     cmp dword [ime_pylen], 0
     je .check_msg
-    mov eax, VI_TEXT_ROWS + 1
+    mov eax, [vi_text_rows]
+    inc eax
     call ime_render
     jmp .done
 .check_msg:
@@ -1113,6 +1118,14 @@ cmd_vi:
     push rsi
     push rdi
     mov byte [vi_quit], 0
+    ; 文本区行数 = 屏幕行数-2,状态行/命令+IME 行贴屏幕最底部
+    mov eax, [con_rows]
+    sub eax, 2
+    cmp eax, 4
+    jae .rows_ok
+    mov eax, 23
+.rows_ok:
+    mov [vi_text_rows], eax
     mov dword [vi_mode], VI_MODE_NORMAL
     mov dword [vi_dirty], 0
     mov byte [vi_pending], 0
