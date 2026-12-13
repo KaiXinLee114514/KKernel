@@ -2069,6 +2069,365 @@ shell_ask_overwrite:
     pop ebx
     ret
 
+; ===========================================================================
+;  grep:内建搜索命令(32 位 kernel 内置;不进 ring 3)
+;    grep <模式> <文件...>      直接读 FAT 文件逐行匹配
+;    cat X | grep <模式>        从管道 stdin 读
+;  命中行打印 "文件:行: 内容" 并登记 KR²NL 的 FILE_LINE 条目(Enter 展开上下文)。
+; ===========================================================================
+cmd_grep:
+    cmp byte [fat_ok], 0
+    je .nomount
+    mov esi, [cmd_arg]
+    call grep_skip_sp
+    cmp byte [esi], 0
+    je .usage
+    ; ---- 模式 ----
+    mov edi, grep_pattern
+    mov ecx, 63
+    call grep_copy_token
+    mov dword [grep_pat_ptr], grep_pattern
+    mov [grep_argp], esi
+    ; ---- 保存当前目录,所有文件都相对它解析 ----
+    mov eax, [fat_dir]
+    mov [grep_orig_dir], eax
+    mov dword [grep_hits], 0
+    cmp byte [esi], 0
+    je .stdin
+.file_loop:
+    mov esi, [grep_argp]
+    mov edi, grep_name
+    mov ecx, 68
+    call grep_copy_token
+    mov [grep_argp], esi
+    mov esi, grep_name
+    call grep_do_file
+    mov esi, [grep_argp]
+    call grep_skip_sp
+    cmp byte [esi], 0
+    jne .file_loop
+    jmp .finish
+.stdin:
+    mov edi, FILE_BUF
+    mov ecx, FILE_MAX
+    call pipe_read
+    test eax, eax
+    jle .noinput
+    mov dword [grep_cur_name], msg_grep_stdin
+    mov esi, FILE_BUF
+    mov ecx, eax
+    call grep_scan_buffer
+.finish:
+    mov eax, [grep_orig_dir]
+    mov [fat_dir], eax
+    cmp dword [grep_hits], 0
+    je .nomatch
+    call k2nl_commit
+    jmp .done
+.nomatch:
+    mov al, COL_NORMAL
+    call term_set_color
+    mov esi, msg_grep_nomatch
+    call term_print
+.done:
+    ret
+.usage:
+    mov esi, msg_grep_usage
+    call term_print
+    ret
+.noinput:
+    mov esi, msg_grep_noinput
+    call term_print
+    ret
+.nomount:
+    jmp cmd_ls.nomount
+
+; ---- grep_do_file:esi = 文件名(相对当前目录)----
+grep_do_file:
+    pushad
+    mov eax, [grep_orig_dir]
+    mov [fat_dir], eax
+    mov esi, esi
+    call fat_path
+    jc .notfound
+    mov esi, eax
+    call fat_stat
+    cmp eax, -1
+    je .notfound
+    cmp eax, FILE_MAX
+    ja .toobig
+    mov esi, esi
+    mov edi, FILE_BUF
+    call fat_read_file
+    cmp eax, -1
+    je .notfound
+    mov esi, FILE_BUF
+    mov ecx, eax
+    call grep_scan_buffer
+    jmp .done
+.toobig:
+    mov al, COL_ERR
+    call term_set_color
+    mov esi, msg_file_toobig
+    call term_print
+    jmp .done
+.notfound:
+    call shell_msg_nofile
+.done:
+    popad
+    ret
+
+; ---- grep_scan_buffer:esi = 缓冲, ecx = 字节数(逐行扫)----
+grep_scan_buffer:
+    pushad
+    mov eax, esi
+    add eax, ecx
+    mov [grep_buf_end], eax
+    mov [grep_cur_line], esi
+    mov dword [grep_line_no], 0
+.scan:
+    mov edi, [grep_cur_line]
+    cmp edi, [grep_buf_end]
+    jae .done
+.find_nl:
+    cmp edi, [grep_buf_end]
+    jae .last_line
+    cmp byte [edi], 10
+    je .got_nl
+    inc edi
+    jmp .find_nl
+.got_nl:
+    inc dword [grep_line_no]
+    mov esi, [grep_cur_line]
+    mov edx, edi
+    call grep_try_line
+    lea eax, [edi + 1]
+    mov [grep_cur_line], eax
+    jmp .scan
+.last_line:
+    inc dword [grep_line_no]
+    mov esi, [grep_cur_line]
+    mov edx, [grep_buf_end]
+    call grep_try_line
+.done:
+    popad
+    ret
+
+; ---- grep_try_line:esi = 行首, edx = 行尾(不含)----
+grep_try_line:
+    pushad
+    cmp esi, edx
+    je .done                            ; 空行:模式非空,不可能命中
+    mov edi, [grep_pat_ptr]
+    call grep_strstr_rng
+    test eax, eax
+    jz .done
+    inc dword [grep_hits]
+    ; ---- label = "名字:行: 内容" ----
+    mov esi, [grep_cur_name]
+    mov edi, grep_label
+    xor ecx, ecx
+.cn:
+    mov al, [esi + ecx]
+    test al, al
+    jz .cn_done
+    cmp ecx, 36
+    jae .cn_done
+    mov [edi + ecx], al
+    inc ecx
+    jmp .cn
+.cn_done:
+    add edi, ecx
+    mov byte [edi], ':'
+    inc edi
+    mov eax, [grep_line_no]
+    call grep_u32_to_dec
+    mov byte [edi], ':'
+    inc edi
+    mov byte [edi], ' '
+    inc edi
+    ; ---- 行内容(截断) ----
+    mov ecx, edi
+    sub ecx, grep_label
+    mov ebx, GREP_LABEL_MAX - 1
+    sub ebx, ecx
+    mov esi, [grep_cur_line]
+.lcopy:
+    cmp esi, edx
+    jae .lcopy_done
+    test ebx, ebx
+    jz .lcopy_done
+    mov al, [esi]
+    mov [edi], al
+    inc esi
+    inc edi
+    dec ebx
+    jmp .lcopy
+.lcopy_done:
+    mov byte [edi], 0
+    ; ---- action = "名字" + 0x01 + 行号 ----
+    mov esi, [grep_cur_name]
+    mov edi, grep_action
+    xor ecx, ecx
+.ac:
+    mov al, [esi + ecx]
+    test al, al
+    jz .ac_done
+    cmp ecx, 40
+    jae .ac_done
+    mov [edi + ecx], al
+    inc ecx
+    jmp .ac
+.ac_done:
+    add edi, ecx
+    mov byte [edi], 1
+    inc edi
+    mov eax, [grep_line_no]
+    call grep_u32_to_dec
+    mov byte [edi], 0
+    ; ---- 打印 + KR²NL 登记(关了就只打印)----
+    call k2nl_rc_enabled
+    test eax, eax
+    jz .plain
+    call k2nl_item_begin
+    mov al, COL_NORMAL
+    call term_set_color
+    mov esi, grep_label
+    call term_print
+    mov eax, GREP_TYPE_FILE_LINE
+    mov esi, grep_label
+    mov edi, grep_action
+    call k2nl_add
+    mov al, 10
+    call term_putc
+    jmp .done
+.plain:
+    mov al, COL_NORMAL
+    call term_set_color
+    mov esi, grep_label
+    call term_print
+    mov al, 10
+    call term_putc
+.done:
+    popad
+    ret
+
+; ---- grep_strstr_rng:esi = 起点, edx = 终点(不含), edi = 模式 → eax = 指针或 0 ----
+grep_strstr_rng:
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    cmp byte [edi], 0
+    je .hit_start
+.outer:
+    cmp esi, edx
+    jae .no
+    mov ebx, esi
+    mov ecx, edi
+.inner:
+    mov al, [ecx]
+    test al, al
+    jz .found
+    cmp ebx, edx
+    jae .next
+    cmp byte [ebx], al
+    jne .next
+    inc ebx
+    inc ecx
+    jmp .inner
+.next:
+    inc esi
+    jmp .outer
+.found:
+    mov eax, esi
+    jmp .out
+.hit_start:
+    mov eax, esi
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; ---- grep_copy_token:esi = 源, edi = 目标, ecx = 上限 → esi 移到下一段 ----
+grep_copy_token:
+    push eax
+    push edx
+    push edi
+    mov edx, ecx
+    call grep_skip_sp
+    xor ecx, ecx
+.cp:
+    mov al, [esi]
+    test al, al
+    jz .cp_done
+    cmp al, ' '
+    je .cp_done
+    cmp ecx, edx
+    jae .cp_skip
+    mov [edi + ecx], al
+    inc ecx
+.cp_skip:
+    inc esi
+    jmp .cp
+.cp_done:
+    mov byte [edi + ecx], 0
+    call grep_skip_sp
+    pop edi
+    pop edx
+    pop eax
+    ret
+
+; ---- grep_skip_sp:esi 跳过空格 ----
+grep_skip_sp:
+    cmp byte [esi], ' '
+    jne .done
+    inc esi
+    jmp grep_skip_sp
+.done:
+    ret
+
+; ---- grep_u32_to_dec:eax = 数, edi = 目标 → edi 前进(不写 0)----
+grep_u32_to_dec:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    mov ebx, 10
+    xor ecx, ecx
+    test eax, eax
+    jnz .div
+    mov byte [edi], '0'
+    inc edi
+    jmp .done
+.div:
+    xor edx, edx
+    div ebx
+    push edx
+    inc ecx
+    test eax, eax
+    jnz .div
+.pop:
+    pop eax
+    add al, '0'
+    mov [edi], al
+    inc edi
+    dec ecx
+    jnz .pop
+.done:
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
 ; ---------------------------------------------------------------------------
 ;  write <文件> <内容>:写文件(创建或覆盖;撞名先问 R/D/O)
 ; ---------------------------------------------------------------------------
@@ -5087,6 +5446,7 @@ n_echo   db 'echo', 0
 n_debug  db 'debug', 0
 n_ls     db 'ls', 0
 n_cat    db 'cat', 0
+n_grep   db 'grep', 0
 n_write  db 'write', 0
 n_cp     db 'cp', 0
 n_mv     db 'mv', 0
@@ -5251,7 +5611,7 @@ cmd_style:
     ret
 
 ; ---- A4:哪些命令碰文件系统(分派时自动加 fs 锁)----
-fs_cmd_names    dd n_ls, n_cat, n_write, n_cp, n_mv, n_rm, n_mkdir, n_rmdir
+fs_cmd_names    dd n_ls, n_cat, n_grep, n_write, n_cp, n_mv, n_rm, n_mkdir, n_rmdir
                 dd n_start64
                 dd n_cd, n_info, 0
 ; ★ rc 不在这里:rc start 要 fork/exec 子进程,子进程 exec 时会拿 fs 锁,
@@ -5271,6 +5631,7 @@ cmd_table:
     dd n_rmdir,  cmd_rmdir
     dd n_rm,     cmd_rm
     dd n_cat,    cmd_cat
+    dd n_grep,   cmd_grep
     dd n_write,  cmd_write
     dd n_cp,     cmd_cp
     dd n_mv,     cmd_mv
@@ -5593,6 +5954,7 @@ msg_help db \
     'rmdir <d>     remove an empty directory', 10, \
     'rm <file>     delete a file (directories: use rmdir)', 10, \
     'cat <file>    print a text file (UTF-8; /DEV: cat DEV/RTC)', 10, \
+    'grep <pat> [f] search lines; pipes: cat F | grep pat  (built-in)', 10, \
     'write <f> <t> create/overwrite a file (/DEV: write DEV/CON hi)', 10, \
     '              exists? R rename / D do not write / O overwrite', 10, \
     'cp <src> <dst> copy a file (dst DIR/ copies into that directory)', 10, \
@@ -5806,6 +6168,26 @@ loader_busy db 0                        ; 装载锁:1 = 某条线程正在读文
                                         ;   (run_esp / run_status / 收摊页数都在 TCB 里)
 cat_name_ptr dd 0                       ; cat 用的:去掉目录部分之后的文件名
 file_size  dd 0
+
+; ---- grep(内建命令)状态 ----
+GREP_LABEL_MAX equ 90
+GREP_TYPE_FILE_LINE equ 2               ; 与 k2nl.asm 的 K2NL_TYPE_FILE_LINE 一致
+grep_pattern times 64 db 0
+grep_name    times 72 db 0
+grep_label   times GREP_LABEL_MAX+8 db 0
+grep_action  times 80 db 0
+grep_pat_ptr   dd 0
+grep_argp      dd 0
+grep_cur_name  dd grep_name
+grep_line_no   dd 0
+grep_hits      dd 0
+grep_orig_dir  dd 0
+grep_buf_end   dd 0
+grep_cur_line  dd 0
+msg_grep_usage db 'grep <pattern> [file...]  (or: cat FILE | grep <pattern>)', 10, 0
+msg_grep_nomatch db 'grep: no matches', 10, 0
+msg_grep_noinput db 'grep: no input (give a file, or pipe into it)', 10, 0
+msg_grep_stdin db '(stdin)', 0
 
 cp_is_mv   db 0
 cp_saved_dir dd 0

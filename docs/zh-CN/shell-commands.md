@@ -24,6 +24,12 @@ ls            列当前目录(名字 + 字节数;硬盘模式才有;根目录下
               q 或 Esc 退出;在 RC.CONF 里写 `k2nl = off` 可恢复普通列表
 cat <file>    把文件(UTF-8 文本)打出来,中文能直接看;
               /DEV 下是虚拟设备:cat DEV/RTC 看时间、cat DEV/DEVICES 列设备
+grep <子串> [文件...]  内建行搜索(不用 ring 3 程序):
+              直接扫 FAT 文件,按行匹配,打印 "文件:行: 内容" 并把每行登记成 KR²NL 可选项
+              (Enter 展开命中行 ±2 行);管道里用:cat DOCS/EN.TXT | grep the(打印 "(stdin):行: 内容");
+              没有文件也没管道时提示 "grep: no input ...";裸敲 grep 打印用法
+              (run GREP 仍在,但内建的更快、且能直接进管道)
+
 write <f> <t> 写文件(创建或覆盖,真的落到磁盘上);
               目标已存在时先问 R/D/O:R 改名、D(或 Esc)不写、O 覆盖;
               /DEV 下:write DEV/CON hi 打到屏幕、write DEV/NULL 丢进黑洞
@@ -39,6 +45,7 @@ A | B         管道(顺序执行,最多 4 段):A 的屏幕输出被内核吃进
               例:cat DOCS/README.TXT | run WC / ls BIN | run GREP HELLO
               管道工具:WC(行/词/字节)、UPPER(转大写)、GREP <子串>、HEAD [行数]
               GREP 文件模式:run GREP <子串> <文件...> → 命中行变成 KR²NL 可选项
+              (推荐内置 `grep <子串> [文件...]`,还能直接进管道)
 usbdisk       只读裸盘 U 盘(USB 大容量储存):裸 usbdisk 看设备信息(INQUIRY/容量);
               usbdisk read <lba> 读一个扇区打印 64B / hexdump <lba> 看完整 512B /
               mbr 解分区表 / sense 读 SCSI 感应数据

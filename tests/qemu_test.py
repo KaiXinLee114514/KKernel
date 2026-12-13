@@ -1682,6 +1682,32 @@ def main() -> int:
             mon.sendkey("ret")
             results.append(("KR²NL M14b: 退出菜单后 shell 正常",
                             wait_has("net: e1000 at 0:3.0", 8.0), "退出后 shell 响应正常"))
+            # ---- 内建 grep(shell 自带,不走 ring 3):文件模式 / 管道模式 / 用法 ----
+            mon.type_text("grep the DOCS/EN.TXT")
+            mon.sendkey("ret")
+            _bg_hit = wait_has("DOCS/EN.TXT:3:", 20.0)
+            _bg_menu = wait_has("items", 10.0)
+            results.append(("grep 内建:文件模式命中 + KR²NL 菜单",
+                            _bg_hit and _bg_menu and has("select"),
+                            "grep the DOCS/EN.TXT → DOCS/EN.TXT:3: … + 菜单"))
+            mon.sendkey("q"); time.sleep(1.0)
+            mon.type_text("cat DOCS/EN.TXT | grep the")
+            mon.sendkey("ret")
+            _gp_hit = wait_has("(stdin):3:", 20.0)
+            _gp_menu = wait_has("items", 10.0)
+            results.append(("grep 内建:管道模式 cat X | grep pat",
+                            _gp_hit and _gp_menu,
+                            "cat DOCS/EN.TXT | grep the → (stdin):3: …"))
+            mon.sendkey("q"); time.sleep(1.0)
+            mon.type_text("grep the")
+            mon.sendkey("ret")
+            results.append(("grep 内建:没有输入时提示",
+                            wait_has("no input", 8.0), "grep: no input ..."))
+            mon.type_text("grep")
+            mon.sendkey("ret")
+            results.append(("grep 内建:无参数显示用法",
+                            wait_has("grep <pattern>", 8.0), "grep <pattern> [file...]"))
+
             return report(results)
 
         if k64_mode:
@@ -3337,6 +3363,32 @@ def main() -> int:
             mon.sendkey("ret")
             results.append(("KR²NL M14b: 退出菜单后 shell 正常",
                             wait_has("net: e1000 at 0:3.0", 8.0), "退出后 shell 响应正常"))
+
+            # ---- 内建 grep(shell 自带,不走 ring 3):文件模式 / 管道模式 / 用法 ----
+            mon.type_text("grep the DOCS/EN.TXT")
+            mon.sendkey("ret")
+            _bg_hit = wait_has("DOCS/EN.TXT:3:", 20.0)
+            _bg_menu = wait_has("items", 10.0)
+            results.append(("grep 内建:文件模式命中 + KR²NL 菜单",
+                            _bg_hit and _bg_menu and has("select"),
+                            "grep the DOCS/EN.TXT → DOCS/EN.TXT:3: … + 菜单"))
+            mon.sendkey("q"); time.sleep(1.0)
+            mon.type_text("cat DOCS/EN.TXT | grep the")
+            mon.sendkey("ret")
+            _gp_hit = wait_has("(stdin):3:", 20.0)
+            _gp_menu = wait_has("items", 10.0)
+            results.append(("grep 内建:管道模式 cat X | grep pat",
+                            _gp_hit and _gp_menu,
+                            "cat DOCS/EN.TXT | grep the → (stdin):3: …"))
+            mon.sendkey("q"); time.sleep(1.0)
+            mon.type_text("grep the")
+            mon.sendkey("ret")
+            results.append(("grep 内建:没有输入时提示",
+                            wait_has("no input", 8.0), "grep: no input ..."))
+            mon.type_text("grep")
+            mon.sendkey("ret")
+            results.append(("grep 内建:无参数显示用法",
+                            wait_has("grep <pattern>", 8.0), "grep <pattern> [file...]"))
 
             # 中文断言用 NOTES.TXT:它短,一屏放得下;READER 文件 2 KB 多,
             # 头几行会被滚屏顶掉(head 部分看不见,不是显示不出来)

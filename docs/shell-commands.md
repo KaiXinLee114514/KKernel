@@ -26,6 +26,13 @@ ls            list the current directory (name + size in bytes; hard-disk mode o
               quits; set `k2nl = off` in RC.CONF to get the plain listing back
 cat <file>    print a file (UTF-8 text); Chinese shows up directly;
               under /DEV are virtual devices: cat DEV/RTC for the time, cat DEV/DEVICES to list devices
+grep <pat> [f...]  built-in line search (no ring-3 program needed):
+              grep the DOCS/EN.TXT scans the file(s) line by line, prints "file:line: text"
+              and registers every hit as a KR²NL item (Enter shows the hit line ±2 lines);
+              pipe mode: cat DOCS/EN.TXT | grep the reads the piped stdin (prints "(stdin):line:");
+              with no file and no pipe it prints "grep: no input ..."; bare grep prints usage
+              (run GREP still exists, but the built-in is faster and pipeline-friendly)
+
 write <f> <t> write a file (create or overwrite, actually lands on disk);
               if the target exists it asks R/D/O first: R rename, D (or Esc) don't write, O overwrite;
               under /DEV: write DEV/CON hi prints to the screen, write DEV/NULL drops it into the void
@@ -45,6 +52,7 @@ A | B         pipe (sequential, max 4 stages): A's screen output is swallowed by
               e.g. cat DOCS/README.TXT | run WC / ls BIN | run GREP HELLO
               pipe tools: WC (lines/words/bytes), UPPER (upper-case), GREP <substring>, HEAD [lines]
               GREP file mode: run GREP <substring> <file...> -> hits become KR²NL items
+              (built-in `grep <pat> [file...]` is the preferred form; it also works in pipes)
 usbdisk       read-only raw USB disk (USB mass storage): bare usbdisk shows device info (INQUIRY/capacity);
               usbdisk read <lba> reads one sector and prints 64 B / hexdump <lba> shows the full 512 B /
               mbr decodes the partition table / sense reads the SCSI sense data
