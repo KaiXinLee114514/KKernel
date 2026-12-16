@@ -132,6 +132,11 @@ irq1:
     push qword 0x21
     jmp irq_common
 
+irq12:
+    push qword 0
+    push qword 0x2C
+    jmp irq_common
+
 irq_common:
     push rax
     push rbx
@@ -150,10 +155,14 @@ irq_common:
     push r15
     ; 先 EOI 再处理:irq_handler 里可能触发上下文切换(抢占),
     ; 若 EOI 放在切换之后,本线程不在运行时 IRQ0 的 in-service 位会一直挂着,
-    ; 定时器就死了。两个 IRQ(timer/kbd)都挂主片,统一发 0x20。
+    ; 定时器就死了。从片 IRQ(IRQ12 鼠标)先发 0xA0,再发主片 0x20。
     mov al, 0x20
-    out 0x20, al
     mov rdi, [rsp + 120]            ; vector
+    cmp edi, 0x28
+    jb .eoi_m
+    out 0xA0, al
+.eoi_m:
+    out 0x20, al
     call irq_handler
     pop r15
     pop r14
@@ -183,6 +192,8 @@ irq_handler:
     je .timer
     cmp edi, 0x21
     je .kbd
+    cmp edi, 0x2C
+    je .mouse
     ret
 .timer:
     inc qword [ticks]
@@ -195,6 +206,10 @@ irq_handler:
     jz .kbd_done
     call kbd_put
 .kbd_done:
+    ret
+.mouse:
+    in al, 0x60
+    call gui_mouse_byte
     ret
 
 ; ---------------------------------------------------------------------------
@@ -226,6 +241,9 @@ idt_init:
     call idt_set
     mov rax, irq1
     mov edi, 0x21
+    call idt_set
+    mov rax, irq12
+    mov edi, 0x2C
     call idt_set
     lidt [idt_desc]
     pop rbx
@@ -272,9 +290,9 @@ pic_remap:
     mov al, 0x01
     out 0x21, al
     out 0xA1, al
-    mov al, 0xFC                    ; 只留 IRQ0/IRQ1
+    mov al, 0xF8                    ; 放开 IRQ0(定时器)/IRQ1(键盘)/IRQ2(级联)
     out 0x21, al
-    mov al, 0xFF
+    mov al, 0xEF                    ; 从片只放开 IRQ12(鼠标)
     out 0xA1, al
     pop rax
     ret

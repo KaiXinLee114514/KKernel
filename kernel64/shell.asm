@@ -161,6 +161,10 @@ shell_execute:
     call str_eq64
     test eax, eax
     jnz .ring3
+    lea rdi, [name_gui]
+    call str_eq64
+    test eax, eax
+    jnz .gui
     ; ---- 未知命令 ----
     lea rsi, [msg_unknown]
     call con_print
@@ -249,6 +253,10 @@ shell_execute:
 
 .ring3:
     call cmd_ring3
+    jmp .done
+
+.gui:
+    call gui_run
     jmp .done
 
 .info:

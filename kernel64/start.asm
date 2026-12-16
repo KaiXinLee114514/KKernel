@@ -164,6 +164,7 @@ k64_bad_magic:
 %include "kernel64/fatcmd.asm"
 %include "kernel64/ime.asm"
 %include "kernel64/vi.asm"
+%include "kernel64/gui.asm"
 
 ; ===========================================================================
 ;  数据
@@ -358,6 +359,7 @@ msg_help      db 'k64 commands:', 10,
               db '  mt        - multithreading demo (yield/sleep/block)', 10,
               db '  ring3     - enter ring3 user mode via syscall (R 3 . G)', 10,
               db '  vi F      - VI-like editor (Shift toggles pinyin IME)', 10,
+              db '  gui       - graphical desktop (mouse+windows, Esc exits)', 10,
               db '  reboot - reboot the machine', 10, 0
 msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
 msg_fat_data  db ' data LBA=', 0
@@ -410,6 +412,7 @@ name_date     db 'date', 0
 name_mt       db 'mt', 0
 name_ring3    db 'ring3', 0
 name_vi       db 'vi', 0
+name_gui      db 'gui', 0
 
 ; ---- FAT16 写命令消息 ----
 msg_write_usage  db 'write: usage: write <file> <text>', 10, 0

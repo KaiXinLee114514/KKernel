@@ -149,6 +149,15 @@ class Monitor:
             self.sendkey(key)
             time.sleep(delay)
 
+    def mouse_move(self, dx: int, dy: int) -> None:
+        """相对移动鼠标(PS/2 相对坐标;GUI 测试用,1:1 像素)"""
+        self.cmd(f"mouse_move {int(dx)} {int(dy)}", wait=0.25)
+
+    def mouse_click(self) -> None:
+        """左键按下+抬起"""
+        self.cmd("mouse_button 1", wait=0.25)
+        self.cmd("mouse_button 0", wait=0.3)
+
     def screendump(self, path: str | None = None):
         """抓一张像素图(图形模式下的断言要靠它)
 
@@ -1874,6 +1883,83 @@ def main() -> int:
             results.append(("vi:cat 回读(ASCII+拼音上屏的中文)",
                             has("abc") and wait_has("你好", 6.0),
                             "abc你好"))
+
+            # ---- GUI(G1):桌面 / 任务栏 / 窗口 / 鼠标 / 开始菜单 / Esc 退出 ----
+            #  GUI 文字画在渐变/亮色标题栏上时 OCR 模板不可靠,所以主要用像素采样:
+            #  壁纸/任务栏/窗口底色/菜单面板都是固定颜色;文字只挑深底上的 ASCII"KKernel x86-64 GUI"。
+            def _px(x, y):
+                return shot.load()[x, y]
+
+            def _dark(x, y):
+                r, g, b = _px(x, y)
+                return r < 60 and g < 70 and b < 100
+
+            def _bright(x, y):
+                r, g, b = _px(x, y)
+                return b > 90 and b > r + 40
+
+            def _wait_dark(x, y, timeout=8.0):
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < timeout:
+                    rescan()
+                    if _dark(x, y):
+                        return True
+                    time.sleep(0.3)
+                return False
+
+            k64_run("gui", 4.0)
+            _gui_desk = (_wait_dark(550, 300)          # 「关于」窗口体(深底)
+                         and _dark(410, 450)           # 「系统信息」窗口体
+                         and _dark(700, 480)           # 「操作提示」窗口体
+                         and _bright(5, 5)             # 壁纸(左上)
+                         and _dark(400, 590))          # 任务栏
+            if not _gui_desk:
+                shot.save("build/screen-gui-fail.png")
+            results.append(("gui:桌面/任务栏/三个窗口(像素采样)",
+                            _gui_desk,
+                            "壁纸蓝 + 任务栏深色 + 关于/系统信息/操作提示 三窗口"))
+            results.append(("gui:窗口文字渲染(OCR: KKernel x86-64 GUI)",
+                            wait_has("KKernel x86-64 GUI", 6.0) and has("x86-64 long mode"),
+                            "KKernel x86-64 GUI / x86-64 long mode"))
+            # 鼠标:光标初位 (400,300) → 点开始按钮 (40,583) → 菜单弹出(菜单面板深色)
+            mon.mouse_move(-360, 283)
+            mon.mouse_click()
+            _gui_menu = _wait_dark(190, 540)
+            results.append(("gui:鼠标点开始按钮弹出菜单",
+                            _gui_menu and not _bright(190, 540),
+                            "菜单面板覆盖壁纸(像素) + 悬停高亮"))
+            # 点「时钟」菜单项 (100,475):时钟窗口出现在 (560,150)-(770,310),菜单关闭
+            mon.mouse_move(60, -108)
+            mon.mouse_click()
+            _gui_clock = _wait_dark(750, 200)
+            results.append(("gui:菜单点「时钟」打开时钟窗口",
+                            _gui_clock and _bright(190, 540),
+                            "时钟窗口(深色)出现,菜单关闭还原壁纸"))
+            mon.sendkey("esc")
+            _gui_back = wait_has("k64>", 10.0)
+            if not _gui_back:
+                shot.save("build/screen-gui-exit-fail.png")
+            results.append(("gui:Esc 退出 GUI 回 shell", _gui_back, "k64>"))
+            k64_run("echo gui-ok", 1.0)
+            results.append(("gui 退出后键盘/shell 正常", has("gui-ok"), "gui-ok"))
+            if _gui_back and has("gui-ok"):
+                # 再进 GUI:点「关于」窗口的关闭按钮 (567,133) → 窗口消失
+                k64_run("gui", 4.0)
+                _gui2 = _wait_dark(550, 300)
+                mon.mouse_move(167, -167)
+                mon.mouse_click()
+                time.sleep(0.7)
+                rescan()
+                results.append(("gui:关闭按钮关掉「关于」窗口",
+                                _gui2 and _bright(550, 300)
+                                and not has("KKernel x86-64 GUI")
+                                and has("x86-64 long mode"),
+                                "关于窗口消失(壁纸露出),系统信息窗口还在"))
+                mon.sendkey("esc")
+                results.append(("gui:再次 Esc 退出", wait_has("k64>", 10.0), "k64>"))
+            else:
+                results.append(("gui:关闭按钮关掉「关于」窗口", False, "(前序失败,跳过)"))
+                results.append(("gui:再次 Esc 退出", False, "(前序失败,跳过)"))
 
             # reboot:64 位内核用 0xCF9 复位,QEMU -no-reboot 下应当直接退出
             mon.type_text("reboot")
