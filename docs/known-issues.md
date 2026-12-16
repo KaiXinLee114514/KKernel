@@ -113,6 +113,8 @@ After limiting disk reads to a single sector, `cat DOCS/NOTES.TXT` prints the fi
 
 ## Floppy Boot: Used to Halt in the Boot Sector (fixed, 2026-10-06)
 
+> Note (2026-12): floppy boot and `make test-fda` are retired. This section is kept as a historical record of the trap.
+
 **`make test-fda` is green now**; this section stays as a "record of the trap". The symptom then: after booting the floppy image the screen was completely black (720×400 text mode, nothing printed after clearing), and QEMU's monitor showed the CPU at `EIP=0x7D78` (the `halt16` in the boot sector), `HLT=1`, real mode ⇒ the disk read had failed and halted after 3 retries; the kernel was never loaded. The root cause was **two** overlapping problems:
 
 1. **Floppies shouldn't use EDD**: the BIOS often reports "LBA extended read supported" for floppies too, but a floppy's EDD read **fails when it crosses a track** (1.44 MB has 18 sectors per track; reading 8 sectors at once easily crosses one). ⇒ `boot_drive < 0x80` always goes CHS, and the CHS branch clamps a single read to the track boundary (`read_chunk` in `boot/boot.asm`).

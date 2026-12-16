@@ -24,7 +24,7 @@ The goal is not immediate POSIX or existing-software-ecosystem compatibility; fi
 
 ### Boot and kernel
 
-- 512-byte boot sector (separate floppy / hard-disk paths, LBA multi-sector read with CHS fallback)
+- 512-byte boot sector (LBA/EDD multi-sector read; legacy CHS fallback retained in boot code, floppy boot retired)
 - Protected mode: GDT, IDT, TSS, 26 interrupt/exception handlers
 - E820 memory detection, runtime-determined `ident` mapping and page-pool size, physical page pool + paging + demand paging
 - Independent address space per program, page tables allocated dynamically from the page pool, whole space reclaimed on exit, page-leak detection
@@ -80,7 +80,7 @@ The goal is not immediate POSIX or existing-software-ecosystem compatibility; fi
 
 ### Tests
 
-- 18 groups of QEMU automated suites (floppy / hard disk / FAT32 / page-fault / keyboard / shell / full font / USB key/read-write/FAT mount / tty / login / scheduler / job control / swap, etc.) plus a Minesweeper-specific suite. The test bench really boots QEMU, takes screenshots, and asserts on screen content with OCR — no mocks
+- 18 groups of QEMU automated suites (bare kernel on IDE / hard disk / FAT32 / page-fault / keyboard / shell / full font / USB key/read-write/FAT mount / tty / login / scheduler / job control / swap, etc.) plus a Minesweeper-specific suite. The test bench really boots QEMU, takes screenshots, and asserts on screen content with OCR — no mocks
 - The separate KiFS project additionally has power-loss injection consistency tests
 
 ## Quick start

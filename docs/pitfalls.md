@@ -7,6 +7,8 @@
 
 ## 6.1 The floppy BIOS doesn't support LBA extended reads
 
+> Note (2026-12): floppy boot is retired and `make test-fda` was removed. `make test-hda` now boots the bare kernel image on IDE (EDD path); the CHS fallback code remains in `boot/boot.asm` but is no longer exercised by the suite. This section stays as a historical record.
+
 The first version only did `int 0x13 AH=42h` (LBA extended read, 8 sectors at a time), and QEMU
 immediately answered `DISK READ FAILED`.
 
@@ -27,7 +29,7 @@ the right approach is:
 3. Not supported → fall back to CHS, **and truncate every read to "how many sectors are left on this
    track"** (CHS reads must not cross tracks)
 
-`boot/boot.asm` now has both paths, and `make test-fda` / `make test-hda` each exercise one.
+`boot/boot.asm` now has both paths; historically `make test-fda` / `make test-hda` each exercised one (floppy retired in 2026-12).
 The probe is kept in `tests/probe_disk.asm` — if you switch to a different BIOS environment, run it
 first.
 
@@ -442,6 +444,8 @@ I/O BARs' bases as given — the UHCI BAR4 the USB driver needs is an I/O base (
 address is enough; we don't need the size.
 
 ## 6.33 Floppy: EDD crossing tracks + ISA DMA crossing 64 KiB (two traps stacked)
+
+> Note (2026-12): floppy boot is retired; `make test-fda` no longer exists. Kept as a historical record.
 
 `make test-fda` once went entirely red: the floppy image booted to a **black screen**, and QEMU monitor
 showed the CPU stopped at `EIP=0x7D78` (the boot sector's `halt16`), `HLT=1`, still in real mode — disk

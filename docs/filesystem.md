@@ -39,8 +39,8 @@ after it. The partition start is **hardcoded** in two places, and both have to c
 > to a fixed LBA** and reads that FAT boot sector. For a toy system that's the least effort; the cost
 > is that the partition can't move.
 
-The floppy image (`build/kkernel.img`, 1.44 MB) only has the first three items — no font and no
-filesystem; BIOS floppy reads are a separate test route (`make test-fda`).
+The bare kernel image (`build/kkernel.img`, 1.44 MB) only has the first three items — no font and no
+filesystem; it is attached as an IDE disk (floppy boot is retired).
 
 ## 2. Why we stopped using BIOS disk reads
 

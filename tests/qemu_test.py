@@ -1027,7 +1027,8 @@ def check_usb_fat_image(path: str, want_fat32: bool = False,
 def main() -> int:
     argv = sys.argv[1:]
     dump_only = "--dump" in argv            # 只把屏幕打出来,不做断言(调试用)
-    as_hdd = "--hda" in argv                # 当硬盘挂载(BIOS 的 LBA/EDD 走这条路)
+    # 软盘已退役(2026-12):镜像一律按 IDE 硬盘挂载(BIOS LBA/EDD 路径)。
+    # --hda 仍被接受但不再有区别(兼容旧命令/文档)。
     fault_mode = "--fault" in argv          # 故意除零的镜像:应该出现 panic 屏
     pgfault_mode = "--pgfault" in argv      # 故意野指针的镜像:应该出现页错误 + CR2
     kbd_mode = "--kbd" in argv              # 键盘测试:用 monitor 的 sendkey 打字,看回显
@@ -1089,8 +1090,7 @@ def main() -> int:
         os.unlink(sock)
 
     # 显式写 format=raw:不然 QEMU 会警告"自动探测格式有风险",还可能拒绝对块 0 写入
-    drive = ([f"-drive", f"file={img},format=raw,if=ide,index=0", "-boot", "c"] if as_hdd
-             else [f"-drive", f"file={img},format=raw,if=floppy", "-boot", "a"])
+    drive = [f"-drive", f"file={img},format=raw,if=ide,index=0", "-boot", "c"]
     # USB 大容量储存测试:挂一个 usb-storage 设备,里面是已知内容的假 U 盘
     usb_args: list = []
     usb_img = None
@@ -1242,7 +1242,7 @@ def main() -> int:
         def auto_login_root(timeout: float = 15.0) -> bool:
             """硬盘模式开机后自动用 root/root 登录,给后面的用例铺路。
 
-            软盘启动没有登录(没 FAT,users_login 直接跳过)→ 等不到 login: 就返回。
+            无 FAT 的裸内核镜像没有登录(users_login 直接跳过)→ 等不到 login: 就返回。
             """
             if not wait_has("login:", 6.0):
                 return False
@@ -2779,8 +2779,7 @@ def main() -> int:
                             "关掉之后 ij 应该是小写"))
             return report(results)
 
-        mode = ("boot disk: LBA (EDD multi-sector read)" if as_hdd
-                else "boot disk: CHS fallback (BIOS has no LBA)")
+        mode = "boot disk: LBA (EDD multi-sector read)"
         print(f'(模式: {"图形 VBE" if graphics else "VGA 文本"})')
 
         if posix_mode:
@@ -4587,7 +4586,7 @@ def main() -> int:
                             "屏幕上只剩提示符"))
 
             # 中文的完整演示(点阵汉字/emoji/坏字节)搬到了磁盘程序 UTF8.BIN,
-            # 由 hd 套件跑 —— 这个套件用的是软盘镜像,上面没有程序和字库盘。
+            # 由 hd 套件跑 —— 这个套件用的是裸内核镜像,上面没有 FAT/程序和字库盘。
             return report(results)
 
         if fault_mode:
@@ -4628,11 +4627,11 @@ def main() -> int:
                 ("定时器就绪",      "timer: PIT channel 0 at 100 Hz"),
                 ("调度器",          "sched: round-robin threads"),
                 ("ring 3 用户态",   "ring 3: user segments + TSS ready"),
-                # 软盘镜像里没有 RC.CONF,开机行是 'rc.conf: no RC.CONF ... built-in defaults';
+                # 裸内核镜像里没有 RC.CONF,开机行是 'rc.conf: no RC.CONF ... built-in defaults';
                 # 硬盘镜像那条完整断言(RC.CONF / keys / hostname)在下面的 rc 块里
                 ("rc.conf 服务库",  "rc.conf:"),
                 ("RTC 时钟",        "rtc: CMOS clock"),
-                # 软盘镜像上也有 PCI(那行照打),所以这条两边都能过
+                # 裸内核镜像上也有 PCI(那行照打),所以这条两边都能过
                 ("PCI 枚举",        "devices on bus 0"),
                 ("显示名",          "os: KKernel"),
                 ("阶段完成提示",    "OK - stage 5"),

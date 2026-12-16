@@ -37,7 +37,7 @@ Things you could pick up next:
 - **USB**: PCI enumeration can already see QEMU's UHCI controller (00:01.2, BAR4 = I/O `0xC040`) and an e1000 NIC; the path on the diagram is **UHCI init → EP0 control transfers → HID keyboard → EHCI + mass storage** (why this order and what each step trips over is at the end of [docs/pci.md](pci.md))
 - **Mouse (IRQ12)**: a PS/2 mouse has a few more traps than the keyboard (you must send commands and read 3-byte packets)
 - **`date` is read-only and has no timezone**: no `settime` (writing CMOS means masking the NMI bit and dodging the clock update; see [docs/known-issues.md](known-issues.md) §8); what it prints is the raw number in CMOS, with no timezone conversion
-- **Multi-floppy edition (mfd)**: the floppy line has "retired", but if you want to go full retro you could build an old-style distribution with **one disk per role** (like the DOS era, where installing software meant "please insert disk 2"):
+- **Multi-floppy edition (mfd)** *(idea only; floppy boot was retired in 2026-12)*: if you ever want to go full retro, build an old-style distribution with **one disk per role** (like the DOS era, where installing software meant "please insert disk 2"):
   1.44 MB per disk = 2880 sectors, and a 256 KiB kernel eats 512 of them, so the budget has to be tight. It would be **a modification of the floppy edition** (reusing the CHS read path in `boot/boot.asm`, not a fresh start). Disk roles (the label lives in sector 0 of each disk, along with the `MFLP` magic and the disk number):
 
   | Disk | Label | What goes on it | Size now |

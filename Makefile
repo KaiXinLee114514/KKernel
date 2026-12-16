@@ -3,9 +3,8 @@
 #
 #    make            只构建镜像
 #    make run        在 QEMU 里跑(开窗口,自己看)
-#    make test        无头自动化测试:软盘 + 硬盘 + 除零 + 页错误 + 键盘 + shell + 磁盘字库/FAT16,七条都跑
-#    make test-fda    只跑软盘(BIOS 不支持 LBA → CHS 退回那条路)
-#    make test-hda    只跑硬盘(BIOS 支持 LBA/EDD 那条路)
+#    make test        无头自动化测试:裸内核 + 硬盘 + 除零 + 页错误 + 键盘 + shell + 磁盘字库/FAT16,全套都跑
+#    make test-hda    裸内核镜像按 IDE 硬盘启动(EDD 读盘那条路)
 #    make test-div    故意除零,看 0 号异常处理
 #    make test-pgfault 故意访问没映射的地址,看 14 号页错误 + CR2
 #    make test-kbd    用 monitor 的 sendkey 真按键,验证键盘中断 + 回显
@@ -17,8 +16,7 @@
 #    make div         构建"开机就除零"的镜像,自己 qemu 跑着看
 #    make clean      清干净
 #
-#  为什么软盘硬盘都要跑:同一个镜像,BIOS 对软盘不认 LBA 扩展读,对硬盘才认,
-#  两条读盘路径都得有测试盯着(见 boot/boot.asm 开头的表)。
+#  软盘已退役(2026-12):所有镜像一律按 IDE 硬盘启动,不再走软盘 CHS 路径。
 #  异常处理同理 —— 不主动踩一脚,永远不知道 IDT 装对没有。
 #
 #  需要: nasm、qemu-system-i386(测试)/qemu-system-x86_64(交互运行,支持 start64)、python3
@@ -41,7 +39,7 @@ BUILD   := build
 # 注释必须单独成行!写在同一行时,`#` 前面的空格会算进变量值,
 # 值末尾的空格会把 `-drive file=$(HDIMG),format=raw` 劈成两个参数(make hd 就报
 # "drive with bus=0, unit=0 (index=0) exists")。见 makefile-check 目标。
-# 软盘镜像(1.44 MB,无字库)
+# 裸内核镜像(1.44 MB,无字库; 软盘已退役,现按 IDE 硬盘挂载)
 IMG     := $(BUILD)/kkernel.img
 # 硬盘镜像(16 MB,带完整字库)
 HDIMG   := $(BUILD)/kkernel-hd.img
@@ -122,7 +120,7 @@ VI_OBJS     := $(addprefix $(BUILD)/vi/,$(notdir $(patsubst %.c,%.o,$(wildcard e
 
 PROG_BINS   := $(addprefix $(BUILD)/,$(PROGS) $(C_PROGS))
 
-.PHONY: all run run-font font-full hd hd32 ext ext-img run-ext subset test makefile-check docs-check k64 test-k64 test-fda test-hda test-proc test-div test-pgfault test-kbd test-shell test-hd-font test-hd32 test-mine test-posix test-tty test-login test-sched test-jobctl test-wait-race test-swap test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug div font clean lst cc-check pinyin
+.PHONY: all run run-font font-full hd hd32 ext ext-img run-ext subset test makefile-check docs-check k64 test-k64 test-hda test-proc test-div test-pgfault test-kbd test-shell test-hd-font test-hd32 test-mine test-posix test-tty test-login test-sched test-jobctl test-wait-race test-swap test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug div font clean lst cc-check pinyin
 
 all: $(IMG) $(HDIMG)
 
@@ -468,16 +466,16 @@ $(DIV_IMG): $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel-div.bin tools/mk
 	python3 tools/mkimg.py $(BUILD)/boot.bin $(BUILD)/stub.bin $(BUILD)/kernel-div.bin $(DIV_IMG)
 
 run: $(IMG)
-	$(QEMU) $(QEMU_CPU) -fda $(IMG) -boot a $(RTC_ARG)
+	$(QEMU) $(QEMU_CPU) -drive file=$(IMG),format=raw,if=ide,index=0 -boot c $(RTC_ARG)
 
 # 带自定义点阵字模的实验版(见 font/README.md;默认构建不启用)
 run-font:
 	$(MAKE) -B build/kernel.bin USE_CUSTOM_FONT=1
 	$(MAKE) $(IMG)
-	$(QEMU) $(QEMU_CPU) -fda $(IMG) -boot a $(RTC_ARG)
+	$(QEMU) $(QEMU_CPU) -drive file=$(IMG),format=raw,if=ide,index=0 -boot c $(RTC_ARG)
 
 div: $(DIV_IMG)
-	$(QEMU) $(QEMU_CPU) -fda $(DIV_IMG) -boot a $(RTC_ARG)
+	$(QEMU) $(QEMU_CPU) -drive file=$(DIV_IMG),format=raw,if=ide,index=0 -boot c $(RTC_ARG)
 
 # 从上游 .hex 重新生成字模 / 映射 / 文案(需要先下 unifont 的 .hex,见 font/README.md)
 # 从完整字库重新抽子集(需要先有 font/.cache/unifont_all.hex,见 font/README.md)
@@ -513,7 +511,7 @@ makefile-check:
 docs-check:
 	@bash tools/check-docs.sh
 
-test: makefile-check test-fda test-hda test-proc test-div test-pgfault test-kbd test-shell test-hd-font test-hd32 test-net test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug test-tty test-login test-sched test-jobctl test-wait-race test-swap test-k64 test-posix
+test: makefile-check test-hda test-proc test-div test-pgfault test-kbd test-shell test-hd-font test-hd32 test-net test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug test-tty test-login test-sched test-jobctl test-wait-race test-swap test-k64 test-posix
 
 test-net: $(PROG_BINS) font/full-kkf.bin progs/README.TXT progs/NOTES.TXT
 	@echo "── 网络:Intel e1000 驱动 + ARP(net/arp 命令,QEMU user 网络)──"
@@ -569,10 +567,6 @@ test-usb-hotplug: $(PROG_BINS) font/full-kkf.bin progs/README.TXT progs/NOTES.TX
 	@echo "── EHCI 热插拔:运行时 device_add/device_del U 盘 + 键盘 ──"
 	$(MAKE) -s -B $(HDIMG)
 	python3 -u tests/qemu_test.py $(HDIMG) --hda --fontdisk --font font/full-kkf.bin --usb-hotplug
-
-test-fda: $(IMG)
-	@echo "── 作为软盘启动(BIOS 无 LBA,应走 CHS 退回)──"
-	python3 -u tests/qemu_test.py $(IMG)
 
 test-hda: $(IMG)
 	@echo "── 作为硬盘启动(BIOS 有 LBA,应走 EDD)──"

@@ -23,7 +23,7 @@
 2. 支持 → 走 LBA,一次读 8 扇区
 3. 不支持 → 退回 CHS,**而且每次都要截断到"本磁道还剩几扇区"**(CHS 读不能跨磁道)
 
-`boot/boot.asm` 现在两条路都有,`make test-fda` / `make test-hda` 各测一条。
+`boot/boot.asm` 两条路都有;历史上 `make test-fda` / `make test-hda` 各测一条(软盘已于 2026-12 退役)。
 这个探针留在 `tests/probe_disk.asm` 里 —— 你要是换个 BIOS 环境,先跑它。
 
 ⚠️ 但**别只看 `AH=41h` 的答复**:有的 BIOS 对软盘也报"支持 EDD",真读起来跨磁道就失败。
@@ -384,6 +384,8 @@ PCI 的机制 #1 是"写地址(0xCF8)、读数据(0xCFC)",那个地址的 **bit3
 UHCI BAR4 就是个 I/O 基址(`0xC040`),地址够用,不用知道大小。
 
 ## 6.33 软盘:EDD 跨磁道 + ISA DMA 跨 64 KiB(两个坑叠在一起)
+
+> 注(2026-12):软盘启动已退役,`make test-fda` 已删除。本节仅作历史记录。
 
 `make test-fda` 曾经整组全红:软盘镜像开机**屏幕全黑**,QEMU monitor 看 CPU 停在
 `EIP=0x7D78`(引导扇区那个 `halt16`)、`HLT=1`、还是实模式 —— 读盘失败、重试三次、停机。

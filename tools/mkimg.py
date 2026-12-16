@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-把引导扇区和内核拼成一张软盘镜像。
+把引导扇区和内核拼成一张裸内核镜像(1.44 MB 布局;软盘已退役,现在按 IDE 硬盘挂载)。
 
 两种镜像:
-  · 软盘(-fda,1.44 MB):只有引导扇区 / stub / 内核,没有字库
+  · 裸内核镜像(1.44 MB 布局,IDE 挂载):只有引导扇区 / stub / 内核,没有字库
   · 硬盘(-hda,默认 16 MB):上面那些 + **磁盘字库**
         LBA 2047        字库描述块(magic 'JFD1' + 字库 LBA + 扇区数)
         LBA 2048 起     字库本体(KKF0,内核用 ATA PIO 读进内存)
@@ -109,7 +109,7 @@ def main() -> int:
         print(f"   LBA {FONT_LBA} 起  字库 {len(font)} 字节 = {(len(font) + SECTOR - 1) // SECTOR} 扇区")
         print(f"   镜像 {len(img)} 字节 (硬盘镜像 {len(img) // 1024 // 1024} MB)")
     else:
-        print(f"   镜像 {len(img)} 字节 (1.44 MB 软盘,无磁盘字库)")
+        print(f"   镜像 {len(img)} 字节 (1.44 MB 裸内核镜像,无磁盘字库)")
     return 0
 
 
