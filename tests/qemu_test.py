@@ -1970,6 +1970,24 @@ def main() -> int:
                             wait_has("smp stress:", 20.0) and has("(PASS)")
                             and has("atomic=40000") and has("locked=40000"),
                             "smp stress: atomic=40000 locked=40000 expected=40000 (PASS)"))
+            results.append(("smp:per-CPU 摘要(lapic/online) + 锁计数",
+                            wait_has("smp locks:", 20.0)
+                            and has("smp percpu: idx=1 lapic=1 online=1")
+                            and has("acquired=") and has("contended="),
+                            "smp percpu: idx=1 lapic=1 online=1 / smp locks: acquired=... contended=..."))
+
+            # ---- per-CPU(GS 基址):`cpu` 读当前核的 per-CPU 块 ----
+            k64_run("cpu", 1.5)
+            results.append(("cpu:通过 GS 基址读当前核 per-CPU(id/lapic/online)",
+                            wait_has("cpu: id=0", 3.0) and has("lapic=0")
+                            and has("online=1"),
+                            "cpu: id=0 lapic=0 online=1 ..."))
+            results.append(("cpu:per-CPU stack/cur/ticks 字段",
+                            has("stack=0x") and has("cur=0x") and has("ticks="),
+                            "cpu: ... stack=0x... cur=0x... ticks=..."))
+            results.append(("cpu:内核锁计数(acquired/contended)",
+                            has("cpu locks: acquired=") and has("contended="),
+                            "cpu locks: acquired=... contended=..."))
 
             # reboot:64 位内核用 0xCF9 复位,QEMU -no-reboot 下应当直接退出
             mon.type_text("reboot")

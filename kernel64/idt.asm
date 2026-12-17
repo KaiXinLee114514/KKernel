@@ -197,6 +197,7 @@ irq_handler:
     ret
 .timer:
     inc qword [ticks]
+    inc qword [gs:PERCPU_TICKS]    ; per-CPU ticks
     call sched_tick
     ret
 .kbd:

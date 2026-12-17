@@ -1,11 +1,13 @@
 ; ============================================================================
 ;  KKernel x86-64 — SMP(对称多处理)最小实现:
 ;    BSP 通过 xAPIC(MMIO 0xFEE00000, 已在恒等映射区)INIT-SIPI-SIPI 拉起 AP;
-;    AP 从 0x8000 的实模式 trampoline 进入长模式,跑各自的 hlt 循环并置在线标志。
+;    AP 从 0x8000 的实模式 trampoline 进入长模式,建立 per-CPU 块并把 GS 基址
+;    指向它,然后等待/参与 SMP 压测。
 ;    不解析 ACPI MADT:盲发 APIC ID 1..SMP_MAX_AP,谁来报到算谁。
 ;  入口:
-;    smp_init   — 内核初始化时调用(IF=0)
-;    cmd_smp    — shell `smp` 命令:打印在线 CPU 数与 APIC ID
+;    smp_init   — 内核初始化时调用(IF=0);BSP 的 per-CPU 块 + GS 基址在此设置
+;    cmd_smp    — shell `smp` 命令:在线 CPU、APIC ID、per-CPU 摘要、压测、锁统计
+;    cmd_cpu    — shell `cpu` 命令:通过 GS 基址读取当前核的 per-CPU 信息
 ; ============================================================================
 
 SMP_TRAMP_ADDR equ 0x8000
@@ -57,6 +59,23 @@ smp_init:
     ; SPIV(0xF0): bit8=APIC enable, 伪中断向量 0xFF
     mov rdi, LAPIC_BASE
     mov dword [rdi + 0xF0], 0x1FF
+    ; ---- 3b) BSP 的 per-CPU 块(index 0) + GS 基址 ----
+    lea rbx, [per_cpu]
+    mov qword [rbx + PERCPU_INDEX], 0
+    mov eax, [rdi + 0x20]          ; LAPIC ID 寄存器
+    shr eax, 24
+    mov [rbx + PERCPU_LAPIC], rax
+    mov [rbx + PERCPU_STACK], rsp
+    mov qword [rbx + PERCPU_TICKS], 0
+    mov rax, [sched_cur]
+    mov [rbx + PERCPU_CUR], rax
+    mov qword [rbx + PERCPU_ONLINE], 1
+    mov [rbx + PERCPU_SELF], rbx
+    mov rax, rbx
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xC0000101            ; IA32_GS_BASE = per_cpu 块线性地址
+    wrmsr
     ; ---- 4) 依次拉 AP:APIC ID 1..SMP_MAX_AP ----
     mov qword [smp_online], 0
     xor r8d, r8d
@@ -187,8 +206,48 @@ cmd_smp:
     call con_print
 .nl:
     call con_newline
+    ; ---- per-CPU 块摘要(在线核)----
+    xor ebx, ebx
+.pc_loop:
+    cmp ebx, PERCPU_MAX
+    jae .pc_done
+    mov eax, ebx
+    shl eax, PERCPU_SHIFT
+    lea rdi, [per_cpu]
+    add rdi, rax
+    cmp qword [rdi + PERCPU_ONLINE], 0
+    je .pc_skip
+    lea rsi, [msg_smp_pc]
+    call con_print
+    mov eax, ebx
+    call con_print_dec64
+    lea rsi, [msg_smp_pclapic]
+    call con_print
+    mov eax, ebx
+    shl eax, PERCPU_SHIFT
+    lea rdi, [per_cpu]
+    add rdi, rax
+    mov rax, [rdi + PERCPU_LAPIC]
+    call con_print_dec64
+    lea rsi, [msg_smp_pcon]
+    call con_print
+    call con_newline
+.pc_skip:
+    inc ebx
+    jmp .pc_loop
+.pc_done:
     ; ---- 压测:所有核并发 lock inc + 自旋锁保护计数 ----
     call smp_stress
+    ; ---- 锁统计 ----
+    lea rsi, [msg_smp_locks]
+    call con_print
+    mov rax, [smp_lock_acquires]
+    call con_print_dec64
+    lea rsi, [msg_smp_cont]
+    call con_print
+    mov rax, [smp_lock_contended]
+    call con_print_dec64
+    call con_newline
     pop rsi
     pop rbx
     pop rax
@@ -280,11 +339,93 @@ smp_spin_lock:
 .l:
     xchg al, [rdi]
     test al, al
-    jnz .l
+    jz .got
+    pause
+    lock inc qword [smp_lock_contended]
+    jmp .l
+.got:
+    lock inc qword [smp_lock_acquires]
     ret
 
 smp_spin_unlock:
     mov byte [rdi], 0
+    ret
+
+; ---------------------------------------------------------------------------
+;  smp_lock_irqsave: rdi=锁地址 → rax=进入前的 RFLAGS;返回时 IF=0
+;    pushfq; cli; 自旋取锁;保留所有其他寄存器
+; ---------------------------------------------------------------------------
+smp_lock_irqsave:
+    pushfq
+    cli
+    push rax
+    mov al, 1
+.l:
+    xchg al, [rdi]
+    test al, al
+    jz .got
+    pause
+    lock inc qword [smp_lock_contended]
+    jmp .l
+.got:
+    lock inc qword [smp_lock_acquires]
+    pop rax
+    pop rax                        ; rax = 保存的 RFLAGS
+    ret
+
+; ---------------------------------------------------------------------------
+;  smp_unlock_irqrestore: rdi=锁地址, rax=smp_lock_irqsave 返回的 RFLAGS
+; ---------------------------------------------------------------------------
+smp_unlock_irqrestore:
+    mov byte [rdi], 0
+    push rax
+    popfq
+    ret
+
+; ---------------------------------------------------------------------------
+;  cmd_cpu: shell `cpu` — 通过 GS 基址读取当前核的 per-CPU 块
+; ---------------------------------------------------------------------------
+cmd_cpu:
+    push rax
+    push rsi
+    push rdi
+    lea rsi, [msg_cpu]
+    call con_print
+    mov rax, [gs:PERCPU_INDEX]
+    call con_print_dec64
+    lea rsi, [msg_cpu_lapic]
+    call con_print
+    mov rax, [gs:PERCPU_LAPIC]
+    call con_print_dec64
+    lea rsi, [msg_cpu_online]
+    call con_print
+    mov rax, [gs:PERCPU_ONLINE]
+    call con_print_dec64
+    lea rsi, [msg_cpu_stack]
+    call con_print
+    mov eax, [gs:PERCPU_STACK]
+    call con_print_hex32
+    lea rsi, [msg_cpu_cur]
+    call con_print
+    mov eax, [gs:PERCPU_CUR]
+    call con_print_hex32
+    lea rsi, [msg_cpu_ticks]
+    call con_print
+    mov rax, [gs:PERCPU_TICKS]
+    call con_print_dec64
+    call con_newline
+    lea rsi, [msg_cpu_locks]
+    call con_print
+    mov rax, [smp_lock_acquires]
+    call con_print_dec64
+    lea rsi, [msg_cpu_cont]
+    call con_print
+    mov rax, [smp_lock_contended]
+    call con_print_dec64
+    call con_newline
+    pop rdi
+    pop rsi
+    pop rax
     ret
 
 ; ============================================================================
@@ -299,17 +440,37 @@ smp_n        dq 20000          ; 每核迭代次数
 smp_counter  dq 0              ; lock inc 原子计数器
 smp_locked   dq 0              ; 自旋锁保护的普通计数器
 smp_ap_done  dq 0              ; 完成压测的 AP 数
-smp_lock     db 0              ; 自旋锁
+smp_lock     db 0              ; 自旋锁(压测用)
+con_lock     db 0              ; 控制台输出锁
+fs_lock      db 0              ; FAT / 文件系统锁
+sched_lock   db 0              ; 调度器锁
+align 8
+smp_lock_acquires  dq 0        ; 成功取锁次数(全部锁)
+smp_lock_contended dq 0        ; 自旋等待次数
 name_smp     db 'smp', 0
+name_cpu     db 'cpu', 0
 msg_smp      db 'smp: ', 0
 msg_smp_cpu  db ' CPU(s) online; APs: ', 0
 msg_smp_sp   db ' ', 0
 msg_smp_zero db 'BSP only', 0
+msg_smp_pc   db 'smp percpu: idx=', 0
+msg_smp_pclapic db ' lapic=', 0
+msg_smp_pcon db ' online=1', 0
+msg_smp_locks db 'smp locks: acquired=', 0
+msg_smp_cont db ' contended=', 0
 msg_smp_st   db 'smp stress: atomic=', 0
 msg_smp_lk   db ' locked=', 0
 msg_smp_exp  db ' expected=', 0
 msg_smp_pass db ' (PASS)', 10, 0
 msg_smp_fail db ' (FAIL)', 10, 0
+msg_cpu      db 'cpu: id=', 0
+msg_cpu_lapic db ' lapic=', 0
+msg_cpu_online db ' online=', 0
+msg_cpu_stack db ' stack=', 0
+msg_cpu_cur  db ' cur=', 0
+msg_cpu_ticks db ' ticks=', 0
+msg_cpu_locks db 'cpu locks: acquired=', 0
+msg_cpu_cont db ' contended=', 0
 
 ; ============================================================================
 ;  AP trampoline(复制到 0x8000 执行;内部只用固定绝对地址,与链接地址无关)
@@ -366,7 +527,7 @@ tramp_lm64:
     mov rbx, 0xFEE00020
     mov eax, [rbx]
     shr eax, 24
-    mov edx, eax
+    mov r9d, eax                    ; r9d = APIC ID
     ; 选自身栈:ap_stacks + (id&7)*8KiB + 8KiB
     and eax, 7
     shl eax, 13
@@ -378,9 +539,28 @@ tramp_lm64:
     ; 载入 IDT
     mov rax, idt_desc
     lidt [rax]
+    ; ---- per-CPU 块(按 LAPIC ID & 7 索引)+ GS 基址 ----
+    mov r10d, r9d
+    and r10d, 7                     ; per-CPU 索引
+    mov eax, r10d
+    shl eax, PERCPU_SHIFT
+    mov rcx, per_cpu
+    add rcx, rax                    ; rcx = 本核 per-CPU 块地址
+    mov [rcx + PERCPU_INDEX], r10
+    mov [rcx + PERCPU_LAPIC], r9
+    mov [rcx + PERCPU_STACK], rsp
+    mov qword [rcx + PERCPU_TICKS], 0
+    mov qword [rcx + PERCPU_CUR], 0
+    mov qword [rcx + PERCPU_ONLINE], 1
+    mov [rcx + PERCPU_SELF], rcx
+    mov rax, rcx
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xC0000101             ; IA32_GS_BASE
+    wrmsr
     ; 置在线标志 + 计数
     mov rax, smp_flags
-    mov byte [rax + rdx], 1
+    mov byte [rax + r9], 1
     lock inc qword [smp_online]
 .ap_wait:
     ; 等 BSP 把 smp_go 置 1
@@ -394,17 +574,18 @@ tramp_lm64:
     lock inc qword [rbx]
     dec rcx
     jnz .ap_atom
-    ; ---- 压测: 自旋锁部分 ----
+    ; ---- 压测: 自旋锁部分(走公共锁助手,计入锁统计)----
+    ; trampoline 运行在 0x8000,与链接地址不同:这里必须用寄存器做绝对调用,
+    ; 直接 `call smp_spin_lock` 会按 0x8000 的 RIP 算相对偏移而跳飞。
     mov rcx, [smp_n]
-    mov rbx, smp_lock
 .ap_lock:
-    mov al, 1
-.spin:
-    xchg al, [rbx]
-    test al, al
-    jnz .spin
+    mov rdi, smp_lock
+    mov rax, smp_spin_lock
+    call rax
     inc qword [smp_locked]
-    mov byte [rbx], 0
+    mov rdi, smp_lock
+    mov rax, smp_spin_unlock
+    call rax
     dec rcx
     jnz .ap_lock
     ; 完成计数 +1
@@ -448,4 +629,6 @@ smp_tramp_end:
 section .bss
 align 16
 ap_stacks   resb 8 * AP_STACK_SIZE
+align 16
+per_cpu     resb PERCPU_MAX * PERCPU_SIZE
 section .text

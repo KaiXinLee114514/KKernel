@@ -8,6 +8,8 @@
 ;    - sched_new(rsi=入口, rdx=名字) 建线程;入口函数返回前必须调 sched_exit
 ;    - sched_sleep(rdi=毫秒) 阻塞当前线程,SIT 到期后由 tick 唤醒
 ;    - TSS 供 ring3 中断栈切换用(见 ksc.asm);GDT 的 TSS 描述符在这里填
+;    - 共享状态(tcb_tab/sched_cur/sched_count)由 sched_lock 保护(关中断自旋锁);
+;      sched_schedule 在切栈前释放锁(M16-3,见 smp.asm)
 ;
 ;  TCB 每项 40 字节:
 ;    +0  rsp(挂起时的内核栈指针)   +8  state
@@ -108,6 +110,11 @@ sched_new:
     push rdi
     push r8
     push r9
+    mov r8, rsi                     ; 入口
+    mov r9, rdx                     ; 名字
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    push rax                        ; 保存 RFLAGS
     ; 找空 TCB
     lea rbx, [tcb_tab]
     xor ecx, ecx
@@ -118,7 +125,7 @@ sched_new:
     inc ecx
     cmp ecx, SCHED_MAX
     jb .find
-    mov eax, -1
+    mov r9d, -1
     jmp .out
 .found:
     ; 计算该线程栈顶 = tstacks + (ecx+1)*8192
@@ -138,14 +145,18 @@ sched_new:
     mov qword [rdi + 24], 0
     mov qword [rdi + 32], 0
     mov qword [rdi + 40], 0
-    mov [rdi + 48], rsi
+    mov [rdi + 48], r8
     mov [rbx + 0], rdi              ; 挂起 rsp
     mov dword [rbx + 8], ST_READY
     mov dword [rbx + 16], 0
-    mov [rbx + 32], rdx             ; 名字
+    mov [rbx + 32], r9              ; 名字
     inc dword [sched_count]
-    xor eax, eax
+    xor r9d, r9d
 .out:
+    pop rax                         ; RFLAGS
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
+    mov eax, r9d                    ; 0 / -1
     pop r9
     pop r8
     pop rdi
@@ -186,6 +197,9 @@ sched_schedule:
     push r13
     push r14
     push r15
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    push rax                        ; 保存 RFLAGS
     ; 当前槽位索引 = (sched_cur - tcb_tab)/40
     mov rax, [sched_cur]
     lea r8, [tcb_tab]
@@ -217,16 +231,31 @@ sched_schedule:
     cmp r11, [sched_cur]
     je .restore
     ; 切到 r11
-    mov rax, [sched_cur]            ; prev
+    mov r12, [sched_cur]            ; prev
+    mov r13, [r11 + 0]              ; next->rsp
     mov [sched_cur], r11
     mov dword [r11 + 8], ST_RUN
-    mov rdi, rax                    ; &prev[0] = &prev->rsp
-    mov rsi, [r11 + 0]
+    mov [gs:PERCPU_CUR], r11        ; per-CPU 当前线程
+    ; 先释放 sched_lock 再切换(绝不能持锁切栈);保持 IF=0 直到切完,
+    ; 目标线程的 sched_switch 会 sti,本线程恢复后再 popfq 还原进入时的 IF。
+    lea rdi, [sched_lock]
+    call smp_spin_unlock
+    mov rdi, r12                    ; &prev[0] = &prev->rsp
+    mov rsi, r13
     call sched_switch
+    ; 被切回:锁已由切走者释放,恢复本线程进入调度器时的 IF
+    pop rax
+    push rax
+    popfq
+    jmp .done
 .restore:
     ; 回到本线程:当前就是自己,状态置 RUN
     mov rax, [sched_cur]
     mov dword [rax + 8], ST_RUN
+    pop rax
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
+.done:
     pop r15
     pop r14
     pop r13
@@ -240,12 +269,25 @@ sched_schedule:
 ; ---------------------------------------------------------------------------
 sched_yield:
     push rax
+    push rdx
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    mov rdx, rax                    ; RFLAGS
     mov rax, [sched_cur]
     cmp dword [rax + 8], ST_RUN
-    jne .out
+    jne .skip
     mov dword [rax + 8], ST_READY
+    mov rax, rdx
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
     call sched_schedule
+    jmp .out
+.skip:
+    mov rax, rdx
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
 .out:
+    pop rdx
     pop rax
     ret
 
@@ -256,6 +298,7 @@ sched_sleep:
     push rbx
     push rcx
     push rdx
+    push r8
     ; ms/10 + ticks + 1
     mov rax, rdi
     xor edx, edx
@@ -263,10 +306,18 @@ sched_sleep:
     div rcx
     add rax, [ticks]
     inc rax
+    mov r8, rax                     ; 唤醒 tick
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    mov rdx, rax                    ; RFLAGS
     mov rbx, [sched_cur]
-    mov [rbx + 16], rax
+    mov [rbx + 16], r8
     mov dword [rbx + 8], ST_SLEEP
+    mov rax, rdx
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
     call sched_schedule
+    pop r8
     pop rdx
     pop rcx
     pop rbx
@@ -277,9 +328,17 @@ sched_sleep:
 ; ---------------------------------------------------------------------------
 sched_block:
     push rax
+    push rdx
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    mov rdx, rax                    ; RFLAGS
     mov rax, [sched_cur]
     mov dword [rax + 8], ST_BLOCK
+    mov rax, rdx
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
     call sched_schedule
+    pop rdx
     pop rax
     ret
 
@@ -287,6 +346,11 @@ sched_block:
 ;  sched_wake:rdi = TCB 指针;若在睡眠/阻塞中则置就绪
 ; ---------------------------------------------------------------------------
 sched_wake:
+    push rdi
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    pop rdi
+    push rax                        ; RFLAGS
     cmp dword [rdi + 8], ST_SLEEP
     je .wake
     cmp dword [rdi + 8], ST_BLOCK
@@ -294,6 +358,9 @@ sched_wake:
 .wake:
     mov dword [rdi + 8], ST_READY
 .out:
+    pop rax
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
     ret
 
 ; ---------------------------------------------------------------------------
@@ -302,6 +369,10 @@ sched_wake:
 sched_tick:
     push rbx
     push rcx
+    push rdx
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    mov rdx, rax                    ; RFLAGS
     ; 唤醒到期睡眠线程
     lea rbx, [tcb_tab]
     mov ecx, SCHED_MAX
@@ -315,10 +386,14 @@ sched_tick:
 .next:
     add rbx, 40
     loop .wake_loop
+    mov rax, rdx
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
     ; 只唤醒,不抢占。
     ; 从 IRQ 处理里直接换栈很危险:被换出的线程恢复后 IF 仍是 0
     ; (IF 是 CPU 状态,不在 sched_switch 保存的上下文里),它的 hlt 就再也醒不过来。
     ; 内核线程之间靠 yield/sleep 协作切换,由调用方在正常上下文里让出。
+    pop rdx
     pop rcx
     pop rbx
     ret
@@ -327,9 +402,17 @@ sched_tick:
 ;  sched_exit:结束当前线程(不返回)
 ; ---------------------------------------------------------------------------
 sched_exit:
+    push rax
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    push rax                        ; RFLAGS
     mov rax, [sched_cur]
     mov dword [rax + 8], ST_FREE
     dec dword [sched_count]
+    pop rax
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
+    pop rax
     ; 没有可运行线程时不能 cli+hlt 卡死:开中断空转,让定时器把睡眠线程叫醒
 .idle:
     call sched_schedule
@@ -341,13 +424,29 @@ sched_exit:
 ;  sched_current:返回当前 TCB 指针
 ; ---------------------------------------------------------------------------
 sched_current:
+    push rcx
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    mov rcx, rax                    ; RFLAGS
     mov rax, [sched_cur]
+    push rax                        ; 返回值
+    mov rax, rcx
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
+    pop rax
+    pop rcx
     ret
 
 ; ---------------------------------------------------------------------------
 ;  sched_count_ready:返回 READY/RUN 线程数(调试用)
 ; ---------------------------------------------------------------------------
 sched_count_ready:
+    push rbx
+    push rcx
+    push rdx
+    lea rdi, [sched_lock]
+    call smp_lock_irqsave
+    push rax                        ; RFLAGS
     xor eax, eax
     lea rbx, [tcb_tab]
     mov ecx, SCHED_MAX
@@ -361,6 +460,14 @@ sched_count_ready:
 .next:
     add rbx, 40
     loop .loop
+    mov edx, eax                    ; 结果
+    pop rax
+    lea rdi, [sched_lock]
+    call smp_unlock_irqrestore
+    mov eax, edx
+    pop rdx
+    pop rcx
+    pop rbx
     ret
 
 ; ===========================================================================

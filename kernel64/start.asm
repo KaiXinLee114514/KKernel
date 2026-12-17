@@ -22,6 +22,18 @@ BOOT_INFO64 equ 0x0300F000      ; 32 位侧填的 boot_info
 K64I_MAGIC  equ 0x4934364B      ; 'K64I'(小端)
 FILE_MAX    equ 262144          ; 大文件缓冲/单个文件上限(256 KiB,放 .bss 不占 K64.BIN)
 
+; ---- per-CPU 块(8 项 × 128 字节,放 smp.asm 的 .bss;GS 基址指向本核项)----
+PERCPU_MAX     equ 8
+PERCPU_SHIFT   equ 7                 ; 128 = 1 << 7
+PERCPU_SIZE    equ 128
+PERCPU_INDEX   equ 0                 ; qword: per-CPU 索引
+PERCPU_LAPIC   equ 8                 ; qword: LAPIC ID
+PERCPU_STACK   equ 16                ; qword: 栈顶指针
+PERCPU_TICKS   equ 24                ; qword: 本核定时器 tick
+PERCPU_CUR     equ 32                ; qword: 当前线程 TCB 指针
+PERCPU_ONLINE  equ 40                ; qword: 1=在线
+PERCPU_SELF    equ 48                ; qword: 本块线性地址
+
 ; 颜色(BGR0 32bpp:0x00RRGGBB)
 CON_COLOR_WHITE equ 0x00FFFFFF
 CON_COLOR_GREEN equ 0x0000FF00
@@ -363,6 +375,7 @@ msg_help      db 'k64 commands:', 10,
               db '  vi F      - VI-like editor (Shift toggles pinyin IME)', 10,
               db '  gui       - graphical desktop (mouse+windows, Esc exits)', 10,
               db '  smp       - SMP status (online CPUs / APIC IDs)', 10,
+              db '  cpu       - current CPU per-CPU block (via GS base)', 10,
               db '  reboot - reboot the machine', 10, 0
 msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
 msg_fat_data  db ' data LBA=', 0

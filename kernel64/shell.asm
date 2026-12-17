@@ -169,6 +169,10 @@ shell_execute:
     call str_eq64
     test eax, eax
     jnz .smp
+    lea rdi, [name_cpu]
+    call str_eq64
+    test eax, eax
+    jnz .cpu
     ; ---- 未知命令 ----
     lea rsi, [msg_unknown]
     call con_print
@@ -266,6 +270,9 @@ shell_execute:
     call cmd_smp
     jmp .done
 
+.cpu:
+    call cmd_cpu
+    jmp .done
 .info:
     lea rsi, [msg_info]
     call con_print

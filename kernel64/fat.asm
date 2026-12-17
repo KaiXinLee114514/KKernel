@@ -425,10 +425,51 @@ fat_print_name:
     pop rax
     ret
 
+
+; ---------------------------------------------------------------------------
+;  FAT_LOCK_WRAP:给对外 FAT 入口套 fs_lock(关中断自旋锁,保存/恢复 eax 与 CF)
+;  %1 = 公开入口, %2 = 内部函数体(_u 结尾)。内部实现之间调用 _u 版本,
+;  这样一把锁只取一次,不会递归死锁。
+;  锁次序:fs_lock → con_lock(FAT 内部会打印);控制台路径绝不回调 FAT。
+; ---------------------------------------------------------------------------
+%macro FAT_LOCK_WRAP 2
+%1:
+    push rdi
+    push rsi
+    push rcx
+    push rdx
+    push r8
+    push r9
+    lea rdi, [fs_lock]
+    call smp_lock_irqsave
+    push rax                        ; 锁前 RFLAGS
+    mov rdi, [rsp+48]
+    mov rsi, [rsp+40]
+    mov rcx, [rsp+32]
+    mov rdx, [rsp+24]
+    call %2
+    mov r8d, eax                    ; 返回值
+    pushfq
+    pop r9                          ; 函数体输出的 CF
+    pop rax                         ; 锁前 RFLAGS
+    lea rdi, [fs_lock]
+    call smp_unlock_irqrestore
+    mov eax, r8d
+    bt r9, 0                        ; 恢复 CF(不碰其他标志)
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rsi
+    pop rdi
+    ret
+%endmacro
+
 ; ---------------------------------------------------------------------------
 ;  fat_ls:列根目录
 ; ---------------------------------------------------------------------------
-fat_ls:
+FAT_LOCK_WRAP fat_ls, fat_ls_u
+fat_ls_u:
     push rax
     push rbx
     push rcx
@@ -511,7 +552,8 @@ fat_ls:
 ; ---------------------------------------------------------------------------
 ;  fat_cat:rsi = 文件名(可带一层目录) → 打印文件内容(最多 32 KiB)
 ; ---------------------------------------------------------------------------
-fat_cat:
+FAT_LOCK_WRAP fat_cat, fat_cat_u
+fat_cat_u:
     push rax
     push rbx
     push rcx

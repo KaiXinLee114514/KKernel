@@ -430,7 +430,7 @@ fat_resolve_parent:
 ; ---------------------------------------------------------------------------
 ;  fat_read_file:rsi=路径,rdi=缓冲,ecx=上限 → CF=0 时 eax=字节数;CF=1 失败
 ; ---------------------------------------------------------------------------
-fat_read_file:
+fat_read_file_u:
     push rbx
     push rcx
     push rdx
@@ -520,7 +520,7 @@ fat_read_file:
 ; ---------------------------------------------------------------------------
 ;  fat_write_file:rsi=路径,rdi=数据,ecx=长度 → CF=0 成功
 ; ---------------------------------------------------------------------------
-fat_write_file:
+fat_write_file_u:
     push rax
     push rbx
     push rcx
@@ -667,7 +667,7 @@ fat_write_file:
 ; ---------------------------------------------------------------------------
 ;  fat_delete_file:rsi=路径 → 删除文件(目录用 fat_rmdir)
 ; ---------------------------------------------------------------------------
-fat_delete_file:
+fat_delete_file_u:
     push rax
     push rbx
     push rcx
@@ -716,7 +716,7 @@ fat_delete_file:
 ; ---------------------------------------------------------------------------
 ;  fat_dir_empty:eax=目录首簇 → CF=0 空目录 / CF=1 非空或出错
 ; ---------------------------------------------------------------------------
-fat_dir_empty:
+fat_dir_empty_u:
     push rax
     push rbx
     push rcx
@@ -791,7 +791,7 @@ fat_dir_empty:
 ; ---------------------------------------------------------------------------
 ;  fat_mkdir:rsi=路径 → 建目录(带 . / .. 项)
 ; ---------------------------------------------------------------------------
-fat_mkdir:
+fat_mkdir_u:
     push rax
     push rbx
     push rcx
@@ -883,7 +883,7 @@ fat_mkdir:
 ; ---------------------------------------------------------------------------
 ;  fat_rmdir:rsi=路径 → 删除空目录
 ; ---------------------------------------------------------------------------
-fat_rmdir:
+fat_rmdir_u:
     push rax
     push rbx
     push rcx
@@ -904,7 +904,7 @@ fat_rmdir:
     mov eax, [fat_found_clus]
     test eax, eax
     jz .fail
-    call fat_dir_empty
+    call fat_dir_empty_u
     jc .fail
     mov eax, [fat_found_clus]
     call fat_free_chain
@@ -930,3 +930,13 @@ fat_rmdir:
     pop rbx
     pop rax
     ret
+
+; ---------------------------------------------------------------------------
+;  对外 FAT 修改入口:统一套 fs_lock(见 fat.asm 的 FAT_LOCK_WRAP)
+; ---------------------------------------------------------------------------
+FAT_LOCK_WRAP fat_read_file, fat_read_file_u
+FAT_LOCK_WRAP fat_write_file, fat_write_file_u
+FAT_LOCK_WRAP fat_delete_file, fat_delete_file_u
+FAT_LOCK_WRAP fat_dir_empty, fat_dir_empty_u
+FAT_LOCK_WRAP fat_mkdir, fat_mkdir_u
+FAT_LOCK_WRAP fat_rmdir, fat_rmdir_u

@@ -18,6 +18,28 @@
 ; ============================================================================
 
 ; ---------------------------------------------------------------------------
+;  控制台锁:所有对外的 con_* 输出入口都在这里取 con_lock(关中断的自旋锁),
+;  内部实现统一走 con_*_u(不取锁)。这样 con_print → con_putc → con_newline
+;  这类调用链不会重复取锁;IRQ 处理程序不在持锁期间运行(锁内部 cli)。
+;  约定:持 con_lock 时不得调用任何对外的 con_* 入口。
+; ---------------------------------------------------------------------------
+%macro CON_LOCK_WRAP 1
+    push rax
+    push rdi
+    lea rdi, [con_lock]
+    call smp_lock_irqsave
+    push rax
+    mov rax, [rsp + 16]
+    call %1
+    pop rax
+    lea rdi, [con_lock]
+    call smp_unlock_irqrestore
+    pop rdi
+    pop rax
+    ret
+%endmacro
+
+; ---------------------------------------------------------------------------
 ;  con_init:算行列数、清屏
 ; ---------------------------------------------------------------------------
 con_init:
@@ -43,6 +65,8 @@ con_init:
 ;  con_clear:整屏涂黑,光标回左上角
 ; ---------------------------------------------------------------------------
 con_clear:
+    CON_LOCK_WRAP con_clear_u
+con_clear_u:
     push rax
     push rdi
     push rcx
@@ -65,12 +89,14 @@ con_clear:
 ;  多字节序列在这里攒成一个码位,再交给 con_putcp 去画。
 ; ---------------------------------------------------------------------------
 con_putc:
+    CON_LOCK_WRAP con_putc_u
+con_putc_u:
     cmp al, 10
-    je con_newline
+    je con_newline_u
     cmp al, 13
     je .ret
     cmp al, 8
-    je con_backspace
+    je con_backspace_u
     test al, al
     jz .ret
 
@@ -172,7 +198,7 @@ con_put_ascii:
     mov eax, [con_col]
     cmp eax, [con_cols]
     jl .have_pos
-    call con_newline
+    call con_newline_u
 .have_pos:
 
     ; ---- 目标地址 = lfb + row*16*pitch + col*8*4 ----
@@ -214,7 +240,7 @@ con_put_ascii:
     mov eax, [con_col]
     cmp eax, [con_cols]
     jl .done
-    call con_newline
+    call con_newline_u
 .done:
     pop r8
     pop rdx
@@ -243,7 +269,7 @@ con_putglyph:
     add eax, r9d
     cmp eax, [con_cols]
     jle .fits
-    call con_newline
+    call con_newline_u
 .fits:
 
     ; ---- 目标地址 = lfb + row*16*pitch + col*8*4 ----
@@ -304,7 +330,7 @@ con_putglyph:
     mov eax, [con_col]
     cmp eax, [con_cols]
     jl .done
-    call con_newline
+    call con_newline_u
 .done:
     pop r10
     pop r9
@@ -318,6 +344,8 @@ con_putglyph:
 ;  con_newline:光标到下一行行首,到底了就滚屏
 ; ---------------------------------------------------------------------------
 con_newline:
+    CON_LOCK_WRAP con_newline_u
+con_newline_u:
     push rax
     push rdi
     push rcx
@@ -380,6 +408,8 @@ con_scroll:
 ;  con_backspace:退一格(宽字退两格)并擦掉
 ; ---------------------------------------------------------------------------
 con_backspace:
+    CON_LOCK_WRAP con_backspace_u
+con_backspace_u:
     push rax
     push rcx
     mov ecx, [con_last_wide]
@@ -451,13 +481,15 @@ con_clear_cells:
 ;  con_print:rsi = 0 结尾字符串
 ; ---------------------------------------------------------------------------
 con_print:
+    CON_LOCK_WRAP con_print_u
+con_print_u:
     push rsi
     push rax
 .loop:
     mov al, [rsi]
     test al, al
     jz .done
-    call con_putc
+    call con_putc_u
     inc rsi
     jmp .loop
 .done:
@@ -469,6 +501,8 @@ con_print:
 ;  con_print_dec32:eax = 无符号数,打十进制
 ; ---------------------------------------------------------------------------
 con_print_dec32:
+    CON_LOCK_WRAP con_print_dec32_u
+con_print_dec32_u:
     push rbx
     push rcx
     push rdx
@@ -487,7 +521,7 @@ con_print_dec32:
     mov [rsi], dl
     test ecx, ecx
     jnz .loop
-    call con_print
+    call con_print_u
     pop rsi
     pop rdx
     pop rcx
@@ -498,6 +532,8 @@ con_print_dec32:
 ;  con_print_dec64:rax = 无符号 64 位数,打十进制(ticks 用)
 ; ---------------------------------------------------------------------------
 con_print_dec64:
+    CON_LOCK_WRAP con_print_dec64_u
+con_print_dec64_u:
     push rbx
     push rcx
     push rdx
@@ -516,7 +552,7 @@ con_print_dec64:
     mov [rsi], dl
     test rcx, rcx
     jnz .loop
-    call con_print
+    call con_print_u
     pop rsi
     pop rdx
     pop rcx
@@ -527,6 +563,8 @@ con_print_dec64:
 ;  con_print_hex32:eax = 32 位数,打 0xXXXXXXXX
 ; ---------------------------------------------------------------------------
 con_print_hex32:
+    CON_LOCK_WRAP con_print_hex32_u
+con_print_hex32_u:
     push rbx
     push rcx
     push rdx
@@ -548,7 +586,7 @@ con_print_hex32:
     jnz .loop
     mov byte [rsi], 0
     lea rsi, [con_hex_buf]
-    call con_print
+    call con_print_u
     pop rsi
     pop rdx
     pop rcx
@@ -612,6 +650,8 @@ con_show_bootinfo:
 ;  con_gotoxy:eax = 行(0 起), ebx = 列(0 起);越界自动 clamp。
 ; ---------------------------------------------------------------------------
 con_gotoxy:
+    CON_LOCK_WRAP con_gotoxy_u
+con_gotoxy_u:
     push rcx
     test eax, eax
     jns .row_ok
@@ -648,6 +688,8 @@ con_getpos:
 ;  con_underline:在当前光标格底部画 2 像素底线(编辑器光标用)
 ; ---------------------------------------------------------------------------
 con_underline:
+    CON_LOCK_WRAP con_underline_u
+con_underline_u:
     push rax
     push rdx
     push rdi
@@ -688,12 +730,14 @@ con_underline:
 ;  con_clear_line:清当前整行(光标置行首)
 ; ---------------------------------------------------------------------------
 con_clear_line:
+    CON_LOCK_WRAP con_clear_line_u
+con_clear_line_u:
     push rax
     push rbx
     push rcx
     mov eax, [con_row]
     xor ebx, ebx
-    call con_gotoxy
+    call con_gotoxy_u
     mov ecx, [con_cols]
     call con_clear_cells
     pop rcx
@@ -705,6 +749,8 @@ con_clear_line:
 ;  con_clear_eol:清光标到行尾
 ; ---------------------------------------------------------------------------
 con_clear_eol:
+    CON_LOCK_WRAP con_clear_eol_u
+con_clear_eol_u:
     push rcx
     mov ecx, [con_cols]
     sub ecx, [con_col]
