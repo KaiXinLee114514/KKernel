@@ -57,7 +57,7 @@ HTTPS/TLS 也已落地:M11 打通 `https://` 取页,M12 补上完整证书链验
 | M16-4 | IPI + 每核调度 | IPI resched(LAPIC ICR 目的地简写"除自己外全部",向量 `0x40`)、共享运行队列 + 每核 current/idle TCB(work stealing,无亲和性)、AP 进调度器 idle 循环、`smpmt` 两线程屏障/汇聚;`mt` 仍正常 | 两核各跑内核线程并正确汇聚(`smpmt: done=2 cpu_mask=<至少 2 位> (PASS)`) | 已完成(`b1f04e6`) |
 | M16-5 | 用户态多核 | per-CPU TSS(GDT `0x28 + cpu*16`,每个 AP 各自 `ltr`)+ 每线程 8 KiB 内核栈与每核 TSS.rsp0、AP 上 `ksc_init`(STAR/LSTAR/SFMASK 是每核独立 MSR)、ring 3 上 AP、`ring3mt` 两个并发用户线程 | `ring3` 在任意核上能跑;`ring3mt: done=2 cpu_mask=<至少 2 位> (PASS)`;test-k64 断言 | 已完成(`b1f04e6`) |
 | M16-6 | 32 位内核 P0 | 32 位 `smp.asm`:`paging_map` 映 LAPIC、INIT-SIPI-SIPI、32 位 AP trampoline(共享 BSP 页表/GDT)、`smp` 命令 + 压测;PIC/PIT 不动 | `qemu-system-i386 -smp 2` → `smp: 2 CPU(s) online; APs: 1` + PASS | 已完成(`3ea6063`) |
-| M16-7 | 32 位内核 P1 | PIC/PIT → LAPIC/IOAPIC;per-CPU GDT/TSS/当前任务;IPI;每核 runqueue;调度器/进程表/FAT/console/USB/网络加锁 | 32 位 `-smp 2` 下多进程/多 shell 正常 | **部分完成**(`41c1be6`):IOAPIC IRQ0/IRQ1→BSP + PIC 屏蔽、per-CPU GDT/TSS/current、IPI 0x40、AP `IF=1` idle/hlt + IPI 唤醒压测、测试/文档;**剩余**:每核 runqueue + AP 调度循环、AP 上 ring 3、TLB shootdown、调度器/进程表/FAT/console/USB/网络锁 |
+| M16-7 | 32 位内核 P1 | PIC/PIT → LAPIC/IOAPIC;per-CPU GDT/TSS/当前任务;IPI;每核 runqueue;调度器/进程表/FAT/console/USB/网络加锁 | 32 位 `-smp 2` 下多进程/多 shell 正常 | **部分完成**(`d0b3e57`):IOAPIC IRQ0/IRQ1→BSP + PIC 屏蔽、per-CPU GDT/TSS/current、IPI 0x40、AP `IF=1` idle/hlt + IPI 唤醒压测、测试/文档;**剩余**:每核 runqueue + AP 调度循环、AP 上 ring 3、TLB shootdown、调度器/进程表/FAT/console/USB/网络锁 |
 M16-3 起要记住的锁顺序:console → scheduler → FAT(禁止反向);IRQ 上下文里取的锁要能防普通上下文持锁(用关中断/恢复辅助)。`K64.BIN` 保持在 128 KiB 加载上限以内。
 
 ## 还没做的(想练手就从这里挑)
