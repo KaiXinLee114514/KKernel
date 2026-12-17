@@ -44,6 +44,23 @@ HTTPS/TLS 也已落地:M11 打通 `https://` 取页,M12 补上完整证书链验
   (见 [docs/rc-conf.md](../rc-conf.md));还没有依赖关系(`after=` / `requires=`)、
   没有 `stop`(服务是跑一遍就走的程序)、没有失败重试
 
+## M16:SMP 计划表(进行中)
+
+64 位内核(`K64`)已经走完 SMP 的头两步;完整计划如下,每落地一步就更新状态。
+
+| 阶段 | 目标 | 主要内容 | 验收 | 状态 |
+|---|---|---|---|---|
+| M16-0 | 准备 | 源码备份;通读 `start.asm`/`idt.asm`/`sched.asm`/`x64.asm`/`qemu_test.py` | — | 已完成 |
+| M16-1 | AP 上线 | LAPIC 使能(MMIO `0xFEE00000`)、盲发 INIT-SIPI-SIPI(APIC ID 1..8)、`0x8000` AP trampoline(实→32→64 位)、每核栈(.bss)、`smp` 命令 | `-smp 2` 输出 `smp: 2 CPU(s) online; APs: 1` | 已完成(`bfc0ee7`) |
+| M16-2 | AP 真并发 | AP 等 `smp_go`;每核 20000 次 `lock inc` + 20000 次自旋锁(xchg)自增;`smp stress: atomic=… locked=… expected=… (PASS)`;`smp_spin_lock/unlock` | `-smp 2` → `atomic=40000 locked=40000 … (PASS)`;`-smp 4` → `80000` | 已完成(`338d3c1`) |
+| M16-3 | per-CPU + 内核锁 | GS 基址 MSR → per-CPU 块(id、LAPIC ID、栈、tick、当前线程);console/FAT/调度器/页分配器加自旋锁;`cpu` 命令 | 多核压测下 shell/FAT 不撕裂;可查看锁统计 | 进行中 |
+| M16-4 | IPI + 每核调度 | IPI(ICR 固定/最短投递 + 0x20 向量)、每核 runqueue + 负载均衡;AP 进调度循环;`mt` 两核同时跑 | 两核各跑线程并正确汇聚 | 计划中 |
+| M16-5 | 用户态多核 | per-CPU TSS/内核栈;ring 3 上 AP;KSC syscall 并发安全 | `ring3` 在 AP 上能跑/切回;并发用户线程压测 | 计划中 |
+| M16-6 | 32 位内核 P0 | 32 位 `smp.asm`:`paging_map` 映 LAPIC、INIT-SIPI-SIPI、32 位 AP trampoline(共享 BSP 页表/GDT)、`smp` 命令 + 压测;PIC/PIT 不动 | `qemu-system-i386 -smp 2` → `smp: 2 CPU(s) online; APs: 1` + PASS | 进行中 |
+| M16-7 | 32 位内核 P1 | PIC/PIT → LAPIC/IOAPIC;per-CPU GDT/TSS/当前任务;IPI;每核 runqueue;调度器/进程表/FAT/console/USB/网络加锁 | 32 位 `-smp 2` 下多进程/多 shell 正常 | 计划中(大工程) |
+
+M16-3 起要记住的锁顺序:console → scheduler → FAT(禁止反向);IRQ 上下文里取的锁要能防普通上下文持锁(用关中断/恢复辅助)。`K64.BIN` 保持在 128 KiB 加载上限以内。
+
 ## 还没做的(想练手就从这里挑)
 
 - **长文件名(VFAT)**:`rm` / `rmdir` / `mkdir` / 子目录现在都能用了,
