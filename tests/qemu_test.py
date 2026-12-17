@@ -1154,7 +1154,7 @@ def main() -> int:
                      f"guestfwd=tcp:10.0.2.100:8080-cmd:{guest_srv},"
                      f"guestfwd=tcp:10.0.2.100:8443-cmd:{guest_tls}"),
                     "-device", "e1000,netdev=knet,mac=52:54:00:12:34:56"]
-    k64_args = ["-cpu", "qemu64"] if k64_mode else []
+    k64_args = ["-cpu", "qemu64", "-smp", "2"] if k64_mode else []
     qemu = subprocess.Popen(
         [qemu_bin, *drive,
          "-m", str(mem_mib),
@@ -1960,6 +1960,12 @@ def main() -> int:
             else:
                 results.append(("gui:关闭按钮关掉「关于」窗口", False, "(前序失败,跳过)"))
                 results.append(("gui:再次 Esc 退出", False, "(前序失败,跳过)"))
+
+            # ---- SMP:QEMU -smp 2 → INIT-SIPI-SIPI 拉起 AP(APIC ID 1) ----
+            k64_run("smp", 1.5)
+            results.append(("smp: 2 CPU 上线(INIT-SIPI-SIPI + AP trampoline)",
+                            wait_has("2 CPU(s) online", 6.0) and has("APs: 1"),
+                            "smp: 2 CPU(s) online; APs: 1"))
 
             # reboot:64 位内核用 0xCF9 复位,QEMU -no-reboot 下应当直接退出
             mon.type_text("reboot")

@@ -137,6 +137,7 @@ k64_cs_ok:
     mov dword [con_fg], CON_COLOR_WHITE
 
     call ime_init
+    call smp_init
     sti
     jmp shell_main
 
@@ -165,6 +166,7 @@ k64_bad_magic:
 %include "kernel64/ime.asm"
 %include "kernel64/vi.asm"
 %include "kernel64/gui.asm"
+%include "kernel64/smp.asm"
 
 ; ===========================================================================
 ;  数据
@@ -360,6 +362,7 @@ msg_help      db 'k64 commands:', 10,
               db '  ring3     - enter ring3 user mode via syscall (R 3 . G)', 10,
               db '  vi F      - VI-like editor (Shift toggles pinyin IME)', 10,
               db '  gui       - graphical desktop (mouse+windows, Esc exits)', 10,
+              db '  smp       - SMP status (online CPUs / APIC IDs)', 10,
               db '  reboot - reboot the machine', 10, 0
 msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
 msg_fat_data  db ' data LBA=', 0
