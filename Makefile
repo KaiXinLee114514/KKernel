@@ -120,7 +120,7 @@ VI_OBJS     := $(addprefix $(BUILD)/vi/,$(notdir $(patsubst %.c,%.o,$(wildcard e
 
 PROG_BINS   := $(addprefix $(BUILD)/,$(PROGS) $(C_PROGS))
 
-.PHONY: all run run-font font-full hd hd32 ext ext-img run-ext subset test makefile-check docs-check k64 test-k64 test-hda test-proc test-div test-pgfault test-kbd test-shell test-hd-font test-hd32 test-mine test-posix test-tty test-login test-sched test-jobctl test-wait-race test-swap test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug div font clean lst cc-check pinyin
+.PHONY: all run run-font font-full hd hd32 ext ext-img run-ext subset test makefile-check docs-check k64 test-k64 test-hda test-proc test-div test-pgfault test-kbd test-shell test-smp test-hd-font test-hd32 test-mine test-posix test-tty test-login test-sched test-jobctl test-wait-race test-swap test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug div font clean lst cc-check pinyin
 
 all: $(IMG) $(HDIMG)
 
@@ -511,7 +511,7 @@ makefile-check:
 docs-check:
 	@bash tools/check-docs.sh
 
-test: makefile-check test-hda test-proc test-div test-pgfault test-kbd test-shell test-hd-font test-hd32 test-net test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug test-tty test-login test-sched test-jobctl test-wait-race test-swap test-k64 test-posix
+test: makefile-check test-hda test-proc test-div test-pgfault test-kbd test-shell test-smp test-hd-font test-hd32 test-net test-usb test-usb-kbd test-usb-rw test-usb-rw32 test-usb-ehci test-usb-hotplug test-tty test-login test-sched test-jobctl test-wait-race test-swap test-k64 test-posix
 
 test-net: $(PROG_BINS) font/full-kkf.bin progs/README.TXT progs/NOTES.TXT
 	@echo "── 网络:Intel e1000 驱动 + ARP(net/arp 命令,QEMU user 网络)──"
@@ -646,6 +646,10 @@ test-kbd: $(IMG)
 test-shell: $(IMG)
 	@echo "── shell:敲 help/info/page/echo/clear,还有滚屏 ──"
 	python3 -u tests/qemu_test.py $(IMG) --shell
+
+test-smp: $(IMG)
+	@echo "── SMP:32 位内核 -smp 2,INIT-SIPI-SIPI 拉起 AP + 并发压测 ──"
+	python3 -u tests/qemu_test.py $(IMG) --shell --smp
 
 # 看反汇编: make lst 之后翻 build/*.lst
 lst: $(BOOT_SRCS) $(KERNEL_SRCS) $(FONT_DEPS) | $(BUILD)

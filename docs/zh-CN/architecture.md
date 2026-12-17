@@ -350,3 +350,32 @@ kaomoji 能用的素材多了一大把。
 ![颜文字提示符](../screenshot-style-kao.png)
 
 ![萌样式提示符](../screenshot-style-moe.png)
+
+## 32 位 SMP P0(INIT-SIPI-SIPI 拉起 AP + 压测)
+
+32 位内核有了第一个 SMP 里程碑。它不动 8259 PIC、PIT 和 IDT 的中断路径:BSP 照旧收 IRQ0/IRQ1;每个 AP 全程 `IF=0`,自己的本地 APIC 也保持软件关闭状态,所以中断永远不会送到 AP。
+
+```
+smp_init(kernel/smp.asm,在 kmain 里 ime_load 之后调用,调用期间临时关 IF)
+  paging_map(0xFEE00000, 0xFEE00000, 0x1B)  映射 4 KiB 的 LAPIC MMIO 页(PCD/PWT)
+  把实模式 trampoline 复制到 0x8000          给 AP 保存 BSP 的 CR0/CR3/CR4 和 GDTR
+  IA32_APIC_BASE(MSR 0x1B) bit 11 = 1        开 BSP 的本地 APIC;SPIV(0xF0)= 0x1FF
+  APIC ID 1..8 依次:INIT(0x4500)→ deassert(0x8500)→ SIPI(0x4608) 发两次
+                    等 smp_online 达到当前候选 ID,否则约 300 ms 超时
+AP trampoline(0x8000)
+  实模式 → PE=1 → 32 位保护模式,载入 BSP 的 CR4/CR3/CR0,载入 BSP 保存的 GDTR,
+  远跳到 kernel/smp.asm 的 ap32_entry;每个 AP 的 4 KiB 栈页由 pmem_alloc 从物理页池借出
+AP 循环(IF 永远为 0)
+  置 smp_flags[id] = 1,lock inc smp_online,等 smp_go
+  跑 20000 次 lock inc dword [smp_counter]
+  跑 20000 次(xchg 字节自旋锁保护普通 inc dword [smp_locked])
+  lock inc smp_ap_done,等 smp_go = 0,回到等待
+BSP 压测(smp 命令)
+  自己也做同样的 20000 + 20000 次,等 smp_ap_done >= smp_online,然后打印:
+  smp stress: atomic=40000 locked=40000 expected=40000 (PASS)   expected = (1 + AP 数) * 20000
+```
+
+不解析 ACPI MADT:和 64 位内核一样,`smp_init` 对 APIC ID 1..8 盲发 INIT/SIPI,遇到第一个超时就停。范围只到拉起 AP 和压测,所以代码刻意保持很小:AP 不进调度器,没有 per-CPU GDT/TSS,没有 TLB shootdown,普通内核线程仍然全跑在 BSP 上。`smp` 在压测前打印 `smp: N CPU(s) online; APs: <ID...>`(没有 AP 响应时是 `BSP only`);整条命令持有控制台互斥锁,避免两条 shell 的压测轮次交错。
+
+32 位内核镜像还是扁平二进制,有 256 KiB 上限。AP 栈因此不是静态数据(8×4 KiB 静态数组塞不进剩下的镜像空间),而是开机时从物理页池借。`make -s test-smp` 用 `qemu-system-i386 -smp 2` 启动并断言那两行精确输出;`make -s test-shell` 仍是单核测试,`make -s test-hda` 覆盖非 SMP 的磁盘路径。
+

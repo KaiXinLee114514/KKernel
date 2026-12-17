@@ -530,6 +530,7 @@ COL_ERR    equ 0x0C                    ; 亮红
     call cmdconf_load                     ; SYS/CMD.CONF:自定义命令表
     call tty_rc_init                     ; 终端向导:RC.CONF 没写 console.* 时间两句
     call ime_load                        ; 拼音输入法的字表(没有就安静地关掉)
+    call smp_init                        ; SMP P0:拉起 AP(IF=0,全程不碰 PIC/PIT);之后再打印
     call rc_print_osname                 ; 显示名(默认 KKernel,RC.CONF 的 osname 可改)
     call rc_print_bootmsg                ; 配置里写了的开机提示
     call shell_apply_rc_style            ; RC.CONF 里写了 style = moe 就换提示符

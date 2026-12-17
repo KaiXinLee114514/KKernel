@@ -317,3 +317,15 @@ CR2 不在镜像窗口/堆窗口里(比如程序把指针玩飞了、栈溢出�
 修好后驱动报告 `SVGA ok=1`,`FB_OFFSET=0 WIDTH=0x320 HEIGHT=0x258 BPP=0x20`,设备也确实消费 FIFO UPDATE 命令。在 QEMU `-vga vmware` 上,控制台端到端显示正常。
 
 **仍未解决**:在 VMware Workstation 上,显示面似乎只有约 1 MiB,而且起点在 `fb + 0x100000`,所以一帧完整的 800x600x32 会被裁成上面 328 行并整体错位。探针测试(画像素再读屏)证实:画在 `fb + 0x100000` → 屏幕 0..327 行与源数据逐行 1:1,328 行以后纯黑;画在 `fb` → 屏幕第 0 行显示的是源第 327 行。VBE `4F07`(显示起点归零)无效;每次 flush 都推整屏 SVGA UPDATE 也无效。驱动模式本身在前几帧能正确出图(只见到过一次:9 行干净日志),之后会掉回 legacy 路径;下一步可疑对象:执行 `4F02` 之后的 SVGA 寄存器、VBE `ModeInfoBlock`、以及 VGA CRTC 的 display-start 寄存器。**临时绕过**:VirtualBox 上引导 stub 检测到 VBE OEM 字符串 `"VirtualB"` 会回退到 VGA 文本模式;64 位控制台不受影响(它直接画 LFB,正常)。
+
+## 13. 32 位 SMP P0 的边界(2026-12 加)
+
+32 位内核已经能在 `-smp 2` 下拉起 AP 并跑 `smp` 压测,但这是"拉起 AP"的里程碑,不是完整 SMP:
+
+- AP 全程 `IF=0`,本地 APIC 保持软件关闭;它只做"等 `smp_go` / 跑压测循环",永远不进调度器。普通内核线程(包括 4 条 shell 线程)仍然全在 BSP 上跑。
+- 不解析 ACPI MADT:对 APIC ID 1..8 盲发 INIT/SIPI,遇到第一个超时就停。
+- 没有 per-CPU GDT/TSS,也没有 TLB shootdown;定时器和键盘中断仍然只从 8259 PIC 送到 BSP,和以前一样。
+- AP 栈是开机时从 `pmem_alloc` 借的 4 KiB 页,目前没有回收路径。
+- `smp` 压测期间持有 `console_mutex`,其他 shell 的输出要等这一轮结束。
+- `make -s test-smp` 是 `-smp 2` 的回归测试;`make -s test-shell` 仍是单核。
+

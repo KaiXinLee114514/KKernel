@@ -342,3 +342,32 @@ so kaomoji have a lot more material to work with.
 ![Kaomoji prompt](screenshot-style-kao.png)
 
 ![Moe-style prompt](screenshot-style-moe.png)
+
+## 32-bit SMP P0 (INIT-SIPI-SIPI bring-up + stress test)
+
+The 32-bit kernel now has a first SMP milestone. It does not touch the 8259 PIC, the PIT or the IDT interrupt path: the BSP keeps taking IRQ0/IRQ1 exactly as before, and every AP runs with `IF=0` and its own local APIC left software-disabled, so no interrupt is ever delivered to an AP.
+
+```
+smp_init (kernel/smp.asm, called from kmain right after ime_load, with IF temporarily cleared)
+  paging_map(0xFEE00000, 0xFEE00000, 0x1B)  map one 4 KiB LAPIC MMIO page (PCD/PWT)
+  copy the real-mode trampoline to 0x8000  save BSP CR0/CR3/CR4 and GDTR for the AP
+  IA32_APIC_BASE (MSR 0x1B) bit 11 = 1     enable the BSP's local APIC; SPIV (0xF0) = 0x1FF
+  for APIC ID 1..8: INIT (0x4500) -> deassert (0x8500) -> SIPI (0x4608) twice
+                    wait until smp_online reaches the candidate ID, or ~300 ms timeout
+AP trampoline (0x8000)
+  real mode -> PE=1 -> 32-bit protected mode, load BSP CR4/CR3/CR0, load the BSP's saved GDTR,
+  far jump to ap32_entry in kernel/smp.asm; each AP uses a 4 KiB stack page from pmem_alloc
+AP loop (IF stays 0 forever)
+  set smp_flags[id] = 1, lock inc smp_online, wait for smp_go
+  run 20000 x lock inc dword [smp_counter]
+  run 20000 x (xchg-byte spinlock around a plain inc dword [smp_locked])
+  lock inc smp_ap_done, wait for smp_go = 0, repeat
+BSP stress (smp command)
+  do the same 20000 + 20000 work, wait for smp_ap_done >= smp_online, then print:
+  smp stress: atomic=40000 locked=40000 expected=40000 (PASS)   expected = (1 + APs) * 20000
+```
+
+There is no ACPI MADT parsing: like the 64-bit kernel, `smp_init` blindly fires INIT/SIPI at APIC IDs 1..8 and stops at the first timeout. The code is intentionally small because only bring-up and the stress test are in scope: APs do not enter the scheduler, there is no per-CPU GDT/TSS, no TLB shootdown, and all normal kernel threads still run on the BSP. `smp` prints `smp: N CPU(s) online; APs: <IDs...>` (or `BSP only` when no AP responded) before running the stress; the whole command holds the console mutex so two shells cannot interleave stress rounds.
+
+The 32-bit kernel image is still a flat binary with a 256 KiB ceiling. The AP stacks are therefore borrowed from the physical page pool at boot instead of being static data (static 8 x 4 KiB would not fit in the remaining kernel image space). `make -s test-smp` boots `qemu-system-i386 -smp 2` and asserts the two exact output lines; `make -s test-shell` remains a single-CPU run, and `make -s test-hda` covers the non-SMP disk path.
+

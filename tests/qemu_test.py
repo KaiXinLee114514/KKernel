@@ -1051,6 +1051,7 @@ def main() -> int:
     swap_mode = "--swap" in argv            # swap:页换出/换入 + 大匿名堆(默认 -m 16)
     swap_cold_mode = "--swap-cold" in argv  # swap 对照:大内存下全部驻留(-m 64,不换出)
     k64_mode = "--k64" in argv              # x86-64:start64 → 长模式 → 独立 64 位内核
+    smp_mode = "--smp" in argv              # 32 位 SMP:QEMU 用 -smp 2 起,跑 `smp` 并发压测
     posix_mode = "--posix" in argv          # POSIX 转译层
     net_mode = "--net" in argv              # 网络:e1000 驱动 + net/arp 命令:int 0x80 sys_write/sys_exit
     mem_mib = 128                           # QEMU 物理内存(-m):swap 测试用 16/64
@@ -1065,7 +1066,7 @@ def main() -> int:
                          "--usb-ehci", "--usb-hotplug",
                          "--mine", "--proc",
                          "--tty", "--login", "--sched", "--jobctl", "--wait-race",
-                         "--swap", "--swap-cold", "--k64", "--posix", "--net")]
+                         "--swap", "--swap-cold", "--k64", "--smp", "--posix", "--net")]
     if "--mem" in argv:
         i = argv.index("--mem")
         del argv[i:i + 2]
@@ -1155,10 +1156,11 @@ def main() -> int:
                      f"guestfwd=tcp:10.0.2.100:8443-cmd:{guest_tls}"),
                     "-device", "e1000,netdev=knet,mac=52:54:00:12:34:56"]
     k64_args = ["-cpu", "qemu64", "-smp", "2"] if k64_mode else []
+    smp_args = ["-smp", "2"] if (smp_mode and not k64_mode) else []
     qemu = subprocess.Popen(
         [qemu_bin, *drive,
          "-m", str(mem_mib),
-         "-display", "none", "-no-reboot", *k64_args,
+         "-display", "none", "-no-reboot", *k64_args, *smp_args,
          # 挂一个 USB 控制器给 PCI 枚举断言用(以后 USB 驱动也用它)。
          # 用 `-usb` 而不是 `-device piix3-usb-uhci`:前者把机器自带的 UHCI 挂在
          # 00:01.2(和 QEMU 的 info pci / 真实 PIIX3 一样),后者会另起一个 00:04.0 的,
@@ -4612,6 +4614,17 @@ def main() -> int:
             run("clear")
             results.append(("clear 清屏", not has("boot: Operation System") and not has("echo n29"),
                             "屏幕上只剩提示符"))
+
+            # ---- 32 位 SMP(-smp 2):LAPIC INIT-SIPI-SIPI 拉起 AP + 并发压测 ----
+            if smp_mode:
+                run("smp", wait=1.0)
+                results.append(("smp: 2 CPU 在线(INIT-SIPI-SIPI + AP trampoline)",
+                                wait_has("smp: 2 CPU(s) online; APs: 1", 8.0),
+                                "smp: 2 CPU(s) online; APs: 1"))
+                results.append(("smp: 双核并发压测(原子 lock inc + 自旋锁)",
+                                wait_has("smp stress: atomic=40000 locked=40000 expected=40000 (PASS)",
+                                         20.0),
+                                "atomic=40000 locked=40000 expected=40000 (PASS)"))
 
             # 中文的完整演示(点阵汉字/emoji/坏字节)搬到了磁盘程序 UTF8.BIN,
             # 由 hd 套件跑 —— 这个套件用的是裸内核镜像,上面没有 FAT/程序和字库盘。

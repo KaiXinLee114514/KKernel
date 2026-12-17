@@ -68,6 +68,8 @@ date [fmt]    读 CMOS 时钟:裸 date 打日期+时间+星期,加 ymd / mdy / d
 style [名字]  换提示符样式:kao(颜文字 (・ω・),报错变 (；ω；),默认)/ plain(朴素 >)/ moe(萌:かいかーねる>,报错带吐槽)/ dos(C:\>)/ c64(READY.);裸 style 看现在用的哪个
 pci [b:s.f]   PCI 总线枚举:裸 pci 列出总线上所有设备,加 0:1.2 这种地址看单台详情
 uptime        开机到现在多久(内含 tick 数,例:up 4 s (432 ticks at 100 Hz))
+smp           SMP P0:在线 CPU 数 + APIC ID,然后跑并发(原子 / 自旋锁)压测
+              (例:`smp: 2 CPU(s) online; APs: 1` 和 `smp stress: atomic=40000 locked=40000 expected=40000 (PASS)`)
 sleep <秒>    用 hlt 睡这么多秒(空闲不烧 CPU;上限 3600 秒)
 ps            列出内核线程(编号 / 名字 / 拿到过多少 tick / 被调度过几次)
 spawn [who]   起一个演示线程(alpha / beta 每秒各打一行;不带参数就轮流起)

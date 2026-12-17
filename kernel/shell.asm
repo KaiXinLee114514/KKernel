@@ -5453,6 +5453,7 @@ n_mv     db 'mv', 0
 n_run    db 'run', 0
 n_clear  db 'clear', 0
 n_info   db 'info', 0
+n_smp    db 'smp', 0
 n_page   db 'page', 0
 n_cd     db 'cd', 0
 n_mkdir  db 'mkdir', 0
@@ -5678,6 +5679,7 @@ cmd_table:
     dd n_meminfo, cmd_meminfo
     dd n_swap,   cmd_swap
     dd n_start64, cmd_start64
+    dd n_smp,    cmd_smp
     dd n_gnumeme, cmd_gnumeme
     dd 0, 0
 
@@ -5911,6 +5913,7 @@ msg_help db \
     'info          CPU / paging / IDT info', 10, \
     'debug <what>  diagnostics: page / pmem / pmap / pumap / ptest / fault', 10, \
     'uptime        how long the PIT has been ticking', 10, \
+    'smp           SMP status: online CPUs / APIC IDs + concurrency stress', 10, \
     'sleep <sec>   sleep N seconds (hlt while waiting, max 3600)', 10, \
     'date [fmt]    read the CMOS clock: no arg = full, or ymd / mdy / dmy / time', 10, \
     'style [name]  prompt style: plain / moe / dos / c64 / kao(颜文字,默认) (RC.CONF: style = kao)', 10, \
