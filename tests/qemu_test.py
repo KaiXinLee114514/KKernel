@@ -4637,7 +4637,7 @@ def main() -> int:
             results.append(("clear 清屏", not has("boot: Operation System") and not has("echo n29"),
                             "屏幕上只剩提示符"))
 
-            # ---- 32 位 SMP(-smp 2):LAPIC INIT-SIPI-SIPI 拉起 AP + 并发压测 ----
+            # ---- 32 位 SMP(-smp 2):APIC/IOAPIC + 每核 GDT/TSS + IPI + 并发压测 ----
             if smp_mode:
                 run("smp", wait=1.0)
                 results.append(("smp: 2 CPU 在线(INIT-SIPI-SIPI + AP trampoline)",
@@ -4651,7 +4651,7 @@ def main() -> int:
                                 wait_has("smp hw: LAPIC+IOAPIC (IRQ0/1->BSP), PIC masked, per-CPU GDT/TSS, IPI 0x40",
                                          6.0),
                                 "smp hw: LAPIC+IOAPIC ... per-CPU GDT/TSS, IPI 0x40"))
-                results.append(("smp: AP 被 IPI 叫醒并通过调度器 idle 跑起来",
+                results.append(("smp: AP 被 IPI 叫醒跑完压测(尚未进调度器)",
                                 wait_has("smp workers: 1 AP(s) ran via IPI (PASS)", 10.0),
                                 "smp workers: 1 AP(s) ran via IPI (PASS)"))
                 # P1 之后 BSP shell 与内存/分页系统仍然正常(AP 同时在线挂着 idle)
