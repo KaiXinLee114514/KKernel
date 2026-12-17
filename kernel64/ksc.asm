@@ -65,11 +65,11 @@ ksc_init:
 ; ---------------------------------------------------------------------------
 syscall_entry:
     cli
-    ; 保存用户栈,切到当前线程的内核栈
-    mov [cpu_ursp], rsp
-    mov rsp, [cpu_krsp]
+    ; 保存用户栈,切到本核当前线程的内核栈(per-CPU,多核安全)
+    mov [gs:PERCPU_URSP], rsp
+    mov rsp, [gs:PERCPU_KSTACK]
     ; 压一个"可恢复的帧":用户 rsp/rip/rflags + callee 寄存器
-    push qword [cpu_ursp]
+    push qword [gs:PERCPU_URSP]
     push rcx
     push r11
     push rbx
@@ -80,7 +80,7 @@ syscall_entry:
     push r15
     ; 调分发(rax=号,其余参数原样)
     call ksc_dispatch
-    mov [cpu_ret], rax
+    mov r8, rax
     ; 恢复
     pop r15
     pop r14
@@ -93,7 +93,7 @@ syscall_entry:
     pop rdx                        ; 用户 rsp(先弹到 rdx,再搬到 rsp)
     cli                            ; 切到用户栈前关中断,避免 IRQ 压到用户栈上
     mov rsp, rdx
-    mov rax, [cpu_ret]
+    mov rax, r8
     ; sysretq(NASM 2.16 的 bin 输出不认这个助记符,手写 REX.W + 0F 07)
     db 0x48, 0x0F, 0x07
 
@@ -102,6 +102,7 @@ syscall_entry:
 ; ---------------------------------------------------------------------------
 ksc_dispatch:
     ; KSC v0.1:1=write(fd,buf,len) 39=getpid 60=exit(code) 0x400=sleep(ms)
+    ;           0x401=getcpu() → 当前 CPU 索引(同时记录用户态用过的核)
     ; 返回值:rax >= 0 成功;rax < 0 = -errno
     cmp rax, 1
     je .write
@@ -111,6 +112,8 @@ ksc_dispatch:
     je .exit
     cmp rax, 0x400
     je .sleep
+    cmp rax, 0x401
+    je .getcpu
     mov rax, -38                    ; -ENOSYS
     ret
 
@@ -148,6 +151,15 @@ ksc_dispatch:
     mov eax, 1
     ret
 
+.getcpu:
+    mov rdx, [gs:PERCPU_INDEX]
+    mov rax, 1
+    mov rcx, rdx
+    shl rax, cl
+    lock or qword [ring3_cpu_mask], rax
+    mov rax, rdx
+    ret
+
 .sleep:                             ; rdi=毫秒(0..60000)
     cmp rdi, 100
     jbe .sl_zero
@@ -163,12 +175,13 @@ ksc_dispatch:
 .exit:                              ; rdi=退出码(暂不向外传递)
     lea rsi, [msg_ring3_exit]
     call con_print
-    mov dword [ring3_done], 1
-    mov rdi, [ring3_waiter]
-    test rdi, rdi
-    jz .no_waiter
-    call sched_wake
-.no_waiter:
+    ; 记录本用户线程所在核,退出计数 +1
+    mov rdx, [gs:PERCPU_INDEX]
+    mov rax, 1
+    mov rcx, rdx
+    shl rax, cl
+    lock or qword [ring3_cpu_mask], rax
+    lock inc dword [ring3_done]
     call sched_exit                 ; 不返回
     xor eax, eax
     ret
@@ -177,17 +190,16 @@ ksc_dispatch:
 ;  user_thread_entry:新线程的 ring0 入口 → iretq 进 ring3
 ; ---------------------------------------------------------------------------
 user_thread_entry:
-    ; 取本线程 TCB → 内核栈顶
+    ; 取本线程 TCB 里的用户 RIP/RSP(内核栈顶/TSS.rsp0 已由调度器设置好)
     call sched_current
-    mov rdi, [rax + 24]
-    call tss_set_rsp0
-    mov [cpu_krsp], rdi
+    mov r9, [rax + TCB_URIP]
+    mov r10, [rax + TCB_URSP]
     ; 构造 iretq 帧
     push qword 0x1B                ; SS = 用户数据 RPL3
-    push qword USER_STACK_TOP
+    push r10                       ; 用户栈顶(每线程不同)
     push qword 0x202               ; RFLAGS: IF=1
     push qword 0x23                ; CS = 用户代码 RPL3
-    push qword USER_CODE
+    push r9                        ; 用户入口地址
     iretq
 
 ; ---------------------------------------------------------------------------
@@ -222,6 +234,7 @@ cmd_ring3:
     cmp dword [ring3_running], 0
     jne .busy
     mov dword [ring3_done], 0
+    mov qword [ring3_cpu_mask], 0
     mov dword [ring3_running], 1
     ; 用户页可访问 + 贴用户程序
     call user_map_page
@@ -229,13 +242,11 @@ cmd_ring3:
     mov rdi, USER_CODE
     mov rcx, user_prog_end - user_prog
     rep movsb
-    ; 记下等待者(当前 shell 线程)
-    call sched_current
-    mov [ring3_waiter], rax
-    ; 建用户线程
-    lea rsi, [user_thread_entry]
-    lea rdx, [str_ring3]
-    call sched_new
+    ; 建用户线程(共享运行队列,可能在 BSP 或 AP 上跑)
+    mov rsi, USER_CODE
+    mov rdx, USER_STACK_TOP
+    lea rcx, [str_ring3]
+    call sched_new_user
     lea rsi, [msg_ring3_start]
     call con_print
     ; 每 100ms 看一次,最多 5 秒
@@ -275,15 +286,102 @@ cmd_ring3:
     pop rbx
     ret
 
+; ---------------------------------------------------------------------------
+;  cmd_ring3mt:两个 ring3 用户线程(分别贴到 0x04002000 / 0x04003000,不同
+;               用户栈),在共享运行队列上由两个核同时跑,等两个都 exit。
+; ---------------------------------------------------------------------------
+cmd_ring3mt:
+    push rbx
+    push rcx
+    cmp dword [ring3_running], 0
+    jne .busy
+    mov dword [ring3_done], 0
+    mov qword [ring3_cpu_mask], 0
+    mov dword [ring3_running], 1
+    call user_map_page
+    ; 贴两份用户程序
+    lea rsi, [user_prog]
+    mov rdi, USER_CODE + 0x2000
+    mov rcx, user_prog_end - user_prog
+    cld
+    rep movsb
+    lea rsi, [user_prog]
+    mov rdi, USER_CODE + 0x3000
+    mov rcx, user_prog_end - user_prog
+    rep movsb
+    ; 两个用户线程:不同入口、不同用户栈
+    mov rsi, USER_CODE + 0x2000
+    mov rdx, USER_STACK_TOP
+    lea rcx, [str_ring3a]
+    call sched_new_user
+    mov rsi, USER_CODE + 0x3000
+    mov rdx, USER_STACK_TOP - 0x1000
+    lea rcx, [str_ring3b]
+    call sched_new_user
+    lea rsi, [msg_ring3mt_start]
+    call con_print
+    ; 最多等 10 秒(每 100ms 看一次)
+    mov ecx, 100
+.wait:
+    cmp dword [ring3_done], 2
+    jae .done
+    push rcx
+    mov rdi, 100
+    call sched_sleep
+    pop rcx
+    dec ecx
+    jnz .wait
+.done:
+    mov dword [ring3_running], 0
+    lea rsi, [msg_ring3mt_done]
+    call con_print
+    mov eax, [ring3_done]
+    call con_print_dec32
+    lea rsi, [msg_ring3mt_cpu]
+    call con_print
+    mov rax, [ring3_cpu_mask]
+    call con_print_dec64
+    cmp dword [ring3_done], 2
+    jne .fail
+    ; 至少覆盖两个不同的 CPU(多核时可能是 1/3 等任意组合)
+    mov rax, [ring3_cpu_mask]
+    test rax, rax
+    jz .fail
+    lea rcx, [rax - 1]
+    test rax, rcx
+    jz .fail
+    lea rsi, [msg_ring3mt_pass]
+    jmp .pr
+.fail:
+    lea rsi, [msg_ring3mt_fail]
+.pr:
+    call con_print
+    ; 用户线程结束后把 TSS.rsp0 指回当前内核线程栈顶
+    call sched_current
+    mov rdi, [rax + TCB_KSTACK]
+    call tss_set_rsp0
+    pop rcx
+    pop rbx
+    ret
+.busy:
+    lea rsi, [msg_ring3_busy]
+    call con_print
+    pop rcx
+    pop rbx
+    ret
+
 ; ===========================================================================
 ;  用户程序(机器码,贴到 0x04000000)
-;  R → 3 → sleep(1000) → G → exit
+;  getcpu(静默)→ R → 3 → sleep(1000) → G → exit
 ; ===========================================================================
 %macro USYSCALL 0
     db 0x0F, 0x05                   ; syscall(NASM bin 输出不认 sys* 助记符)
 %endmacro
 
 user_prog:
+    ; getcpu() — 记录本用户线程跑在哪个核(结果丢弃,不改变输出)
+    mov rax, 0x401
+    USYSCALL
     ; write(1, "R", 1)
     mov rax, 1
     mov rdi, 1
@@ -346,17 +444,21 @@ user_prog_end:
 ;  数据
 ; ===========================================================================
 align 8
-cpu_krsp        dq 0        ; syscall 进入时切到的内核栈顶
-cpu_ursp        dq 0        ; 保存用户 rsp
-cpu_ret         dq 0        ; syscall 返回值
-ring3_done      dd 0
+ring3_done      dd 0        ; 已退出的用户线程数(原子加)
 ring3_running   dd 0
 align 8
-ring3_waiter    dq 0
+ring3_cpu_mask  dq 0        ; 用户线程跑过的 CPU 位图
 
 str_ring3       db 'ring3', 0
+str_ring3a      db 'ring3-a', 0
+str_ring3b      db 'ring3-b', 0
 msg_ring3_start db 'ring3: entering user mode (syscall R -> 3 -> sleep -> G -> exit)...', 10, 0
 msg_ring3_ok    db 'ring3: user program exited, back in the shell.', 10, 0
 msg_ring3_exit  db '[ring3] exit, returning to kernel', 10, 0
 msg_ring3_timeout db 'ring3: TIMEOUT waiting for user thread!', 10, 0
 msg_ring3_busy  db 'ring3: already running', 10, 0
+msg_ring3mt_start db 'ring3mt: 2 user threads on shared runqueue (R3G1E x2)...', 10, 0
+msg_ring3mt_done  db 'ring3mt: done=', 0
+msg_ring3mt_cpu   db ' cpu_mask=', 0
+msg_ring3mt_pass  db ' (PASS)', 10, 0
+msg_ring3mt_fail  db ' (FAIL)', 10, 0

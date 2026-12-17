@@ -33,6 +33,12 @@ PERCPU_TICKS   equ 24                ; qword: 本核定时器 tick
 PERCPU_CUR     equ 32                ; qword: 当前线程 TCB 指针
 PERCPU_ONLINE  equ 40                ; qword: 1=在线
 PERCPU_SELF    equ 48                ; qword: 本块线性地址
+PERCPU_TSS     equ 56                ; qword: 本核 TSS 指针
+PERCPU_KSTACK  equ 64                ; qword: 本核当前线程内核栈顶
+PERCPU_URSP    equ 72                ; qword: syscall 保存的用户 rsp
+PERCPU_RESCHED equ 80                ; qword: 收到 resched IPI 标志
+PERCPU_IDLE    equ 88                ; qword: 空闲计数(统计用)
+PERCPU_IPIS    equ 96                ; qword: 收到的 resched IPI 数
 
 ; 颜色(BGR0 32bpp:0x00RRGGBB)
 CON_COLOR_WHITE equ 0x00FFFFFF
@@ -185,15 +191,15 @@ k64_bad_magic:
 ; ===========================================================================
 align 16
 ; ---- 64 位 GDT:0x08 内核代码 / 0x10 内核数据 / 0x18 用户数据(DPL3)
-;      / 0x20 用户代码(DPL3) / 0x28 TSS(运行时由 sched.asm 填 16 字节) ----
+;      / 0x20 用户代码(DPL3) / 0x28 起每核一个 TSS 描述符(8 核 × 16 字节,
+;      运行时由 sched.asm 填) ----
 k64_gdt:
     dq 0x0000000000000000
     dq 0x00AF9A000000FFFF
     dq 0x00CF92000000FFFF
     dq 0x00CFF2000000FFFF
     dq 0x00AFFA000000FFFF
-    dq 0
-    dq 0
+    times 16 dq 0
 k64_gdt_end:
 k64_gdt_desc:
     dw k64_gdt_end - k64_gdt - 1
@@ -375,6 +381,8 @@ msg_help      db 'k64 commands:', 10,
               db '  vi F      - VI-like editor (Shift toggles pinyin IME)', 10,
               db '  gui       - graphical desktop (mouse+windows, Esc exits)', 10,
               db '  smp       - SMP status (online CPUs / APIC IDs)', 10,
+              db '  smpmt     - SMP threads demo (2 threads on 2 CPUs)', 10,
+              db '  ring3mt   - two ring3 user threads on two CPUs', 10,
               db '  cpu       - current CPU per-CPU block (via GS base)', 10,
               db '  reboot - reboot the machine', 10, 0
 msg_fat_ok    db 'FAT16: mounted, root LBA=', 0
@@ -426,7 +434,9 @@ name_rmdir    db 'rmdir', 0
 name_cp       db 'cp', 0
 name_date     db 'date', 0
 name_mt       db 'mt', 0
+name_smpmt    db 'smpmt', 0
 name_ring3    db 'ring3', 0
+name_ring3mt  db 'ring3mt', 0
 name_vi       db 'vi', 0
 name_gui      db 'gui', 0
 

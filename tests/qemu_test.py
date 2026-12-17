@@ -1991,6 +1991,28 @@ def main() -> int:
                             has("cpu locks: acquired=") and has("contended="),
                             "cpu locks: acquired=... contended=..."))
 
+            # ---- M16-4:IPI resched + 每核调度(共享运行队列) ----
+            k64_run("smpmt", 12.0)
+            results.append(("smpmt: 两个内核线程同时在两个核上跑(barrier+PASS)",
+                            wait_has("smpmt: done=2", 15.0)
+                            and has("smpmt: done=2 cpu_mask=")
+                            and has("(PASS)"),
+                            "smpmt: done=2 cpu_mask=<..> (PASS)"))
+
+            # ---- M16-5:per-CPU TSS/内核栈 + AP 上的 ring3 / 并发用户线程 ----
+            k64_run("ring3mt", 20.0)
+            _ring3mt_ok = wait_has("ring3mt: done=2", 25.0)
+            results.append(("ring3mt: 两个 ring3 用户线程在共享队列上并发(PASS)",
+                            _ring3mt_ok and has("(PASS)")
+                            and has("ring3mt: done=2 cpu_mask="),
+                            "ring3mt: done=2 cpu_mask=<..> (PASS)"))
+            results.append(("ring3mt: 每个用户线程各自 exit(per-CPU 内核栈)",
+                            has("exit, returning to kernel"),
+                            "[ring3] exit, returning to kernel"))
+            k64_run("echo k2-smp-ok", 1.0)
+            results.append(("SMP 多线程后 shell 正常", has("k2-smp-ok"),
+                            "echo k2-smp-ok → k2-smp-ok"))
+
             # reboot:64 位内核用 0xCF9 复位,QEMU -no-reboot 下应当直接退出
             mon.type_text("reboot")
             mon.sendkey("ret")

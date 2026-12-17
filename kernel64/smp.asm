@@ -67,8 +67,10 @@ smp_init:
     mov [rbx + PERCPU_LAPIC], rax
     mov [rbx + PERCPU_STACK], rsp
     mov qword [rbx + PERCPU_TICKS], 0
-    mov rax, [sched_cur]
-    mov [rbx + PERCPU_CUR], rax
+    ; CUR/KSTACK/TSS 已由 sched_init/tss_init 设置,这里不要覆盖
+    mov qword [rbx + PERCPU_URSP], 0
+    mov qword [rbx + PERCPU_RESCHED], 0
+    mov qword [rbx + PERCPU_IPIS], 0
     mov qword [rbx + PERCPU_ONLINE], 1
     mov [rbx + PERCPU_SELF], rbx
     mov rax, rbx
@@ -126,6 +128,61 @@ smp_init:
     pop rcx
     pop rbx
     pop rax
+    ret
+
+; ---------------------------------------------------------------------------
+;  smp_kick_all: 向除自己外的所有核发 fixed resched IPI(向量 0x40)
+;    ICR low = 0x000C4040: dest shorthand=11(全除自己), level=1, vector=0x40
+; ---------------------------------------------------------------------------
+smp_kick_all:
+    push rax
+    push rdi
+    cmp qword [smp_online], 0
+    je .done
+    mov rdi, LAPIC_BASE
+.wait:
+    mov eax, [rdi + 0x300]
+    test eax, 0x1000
+    jnz .wait
+    mov dword [rdi + 0x310], 0
+    mov dword [rdi + 0x300], 0x000C4040
+.wait2:
+    mov eax, [rdi + 0x300]
+    test eax, 0x1000
+    jnz .wait2
+.done:
+    pop rdi
+    pop rax
+    ret
+
+; ---------------------------------------------------------------------------
+;  smp_ap_stress: AP idle 循环里响应 BSP 的 smp 压测(smp_go 由 BSP 置 1)
+; ---------------------------------------------------------------------------
+smp_ap_stress:
+    push rbx
+    push rcx
+    push rdi
+    mov rcx, [smp_n]
+.ap_atom:
+    lock inc qword [smp_counter]
+    dec rcx
+    jnz .ap_atom
+    mov rcx, [smp_n]
+.ap_lock:
+    lea rdi, [smp_lock]
+    call smp_spin_lock
+    inc qword [smp_locked]
+    lea rdi, [smp_lock]
+    call smp_spin_unlock
+    dec rcx
+    jnz .ap_lock
+    lock inc qword [smp_ap_done]
+.wait0:
+    cmp byte [smp_go], 0
+    jne .wait0
+    pop rdi
+    pop rcx
+    pop rbx
     ret
 
 ; ---------------------------------------------------------------------------
@@ -268,6 +325,7 @@ smp_stress:
     mov qword [smp_locked], 0
     mov qword [smp_ap_done], 0
     mov byte [smp_go], 1
+    call smp_kick_all               ; 叫醒 AP 的调度器 idle
     ; BSP: lock inc 部分
     mov rcx, [smp_n]
 .bsp_atom:
@@ -562,41 +620,23 @@ tramp_lm64:
     mov rax, smp_flags
     mov byte [rax + r9], 1
     lock inc qword [smp_online]
-.ap_wait:
-    ; 等 BSP 把 smp_go 置 1
-    mov rax, smp_go
-    cmp byte [rax], 0
-    je .ap_wait
-    ; ---- 压测: atomic lock inc 部分 ----
-    mov rcx, [smp_n]
-    mov rbx, smp_counter
-.ap_atom:
-    lock inc qword [rbx]
-    dec rcx
-    jnz .ap_atom
-    ; ---- 压测: 自旋锁部分(走公共锁助手,计入锁统计)----
-    ; trampoline 运行在 0x8000,与链接地址不同:这里必须用寄存器做绝对调用,
-    ; 直接 `call smp_spin_lock` 会按 0x8000 的 RIP 算相对偏移而跳飞。
-    mov rcx, [smp_n]
-.ap_lock:
-    mov rdi, smp_lock
-    mov rax, smp_spin_lock
+    ; ---- 打开本核 LAPIC SVR + 屏蔽本核 LINT0(避免 PIC 中断落到 AP)----
+    mov rax, 0xFEE00000
+    mov dword [rax + 0xF0], 0x1FF
+    mov dword [rax + 0x350], 0x00010000
+    ; ---- 建本核 TSS(绝对调用:trampoline 在 0x8000)并进调度器 idle ----
+    mov rax, tss_init_ap
     call rax
-    inc qword [smp_locked]
-    mov rdi, smp_lock
-    mov rax, smp_spin_unlock
+    ; 每个 CPU 的 STAR/LSTAR/SFMASK 是独立 MSR:必须逐核初始化,
+    ; 否则 AP 上的 syscall 会跳到 LSTAR=0,ring3 在 AP 上立刻异常。
+    mov rax, ksc_init
     call rax
-    dec rcx
-    jnz .ap_lock
-    ; 完成计数 +1
-    mov rbx, smp_ap_done
-    lock inc qword [rbx]
-    ; 等 BSP 清 smp_go 后回去等下一轮
-.ap_wait0:
-    mov rax, smp_go
-    cmp byte [rax], 0
-    jne .ap_wait0
-    jmp .ap_wait
+    mov rax, sched_ap_start
+    call rax
+.ap_halt:
+    cli
+    hlt
+    jmp .ap_halt
 
 align 8
 tramp_gdt32:

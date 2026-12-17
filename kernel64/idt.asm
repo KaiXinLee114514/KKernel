@@ -137,6 +137,21 @@ irq12:
     push qword 0x2C
     jmp irq_common
 
+; ---------------------------------------------------------------------------
+;  resched IPI(LAPIC 向量 0x40):不经过 8259,自己发 LAPIC EOI
+;  只置本核 resched 标志并计数;AP 的 idle 被它从 hlt 唤醒
+; ---------------------------------------------------------------------------
+ipi_resched:
+    push rax
+    push rdi
+    mov rdi, 0xFEE00000
+    mov dword [rdi + 0xB0], 0       ; LAPIC EOI
+    mov qword [gs:PERCPU_RESCHED], 1
+    inc qword [gs:PERCPU_IPIS]
+    pop rdi
+    pop rax
+    iretq
+
 irq_common:
     push rax
     push rbx
@@ -245,6 +260,9 @@ idt_init:
     call idt_set
     mov rax, irq12
     mov edi, 0x2C
+    call idt_set
+    mov rax, ipi_resched
+    mov edi, 0x40
     call idt_set
     lidt [idt_desc]
     pop rbx

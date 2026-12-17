@@ -161,6 +161,14 @@ shell_execute:
     call str_eq64
     test eax, eax
     jnz .ring3
+    lea rdi, [name_smpmt]
+    call str_eq64
+    test eax, eax
+    jnz .smpmt
+    lea rdi, [name_ring3mt]
+    call str_eq64
+    test eax, eax
+    jnz .ring3mt
     lea rdi, [name_gui]
     call str_eq64
     test eax, eax
@@ -259,8 +267,16 @@ shell_execute:
     call cmd_mt
     jmp .done
 
+.smpmt:
+    call cmd_smpmt
+    jmp .done
+
 .ring3:
     call cmd_ring3
+    jmp .done
+
+.ring3mt:
+    call cmd_ring3mt
     jmp .done
 
 .gui:
