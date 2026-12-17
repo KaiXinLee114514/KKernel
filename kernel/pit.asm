@@ -119,6 +119,12 @@ pit_irq:
     inc dword [pit_ticks]
     mov al, PIC_EOI
     out PIC1_CMD, al
+    ; SMP P1:IRQ0 改走 IOAPIC 后由 LAPIC 投递,必须再给 LAPIC 发 EOI。
+    ; 标志在 smp_init 里才置 1(那之前 LAPIC MMIO 还没映射,不能碰)。
+    cmp dword [lapic_eoi_on], 0
+    je .no_lapic_eoi
+    mov dword [0xFEE000B0], 0
+.no_lapic_eoi:
     pop eax
     call usb_poll                   ; USB 键盘(没初始化/没键盘时立刻返回)
     call svga_tick                  ; VMSVGA:低频全屏兜底刷新(QEMU 上是空操作)

@@ -387,6 +387,11 @@ keyboard_irq:
 .done:
     mov al, PIC_EOI                    ; 告诉 PIC"这条中断处理完了"
     out PIC1_CMD, al
+    ; SMP P1:IRQ1 改走 IOAPIC 后还需要 LAPIC EOI(和 PIT 一样有就绪闸)
+    cmp dword [lapic_eoi_on], 0
+    je .no_lapic_eoi
+    mov dword [0xFEE000B0], 0
+.no_lapic_eoi:
     pop edx
     pop ecx
     pop ebx

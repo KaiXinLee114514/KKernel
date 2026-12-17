@@ -4647,6 +4647,20 @@ def main() -> int:
                                 wait_has("smp stress: atomic=40000 locked=40000 expected=40000 (PASS)",
                                          20.0),
                                 "atomic=40000 locked=40000 expected=40000 (PASS)"))
+                results.append(("smp: IOAPIC 路由 + per-CPU GDT/TSS + PIC 屏蔽",
+                                wait_has("smp hw: LAPIC+IOAPIC (IRQ0/1->BSP), PIC masked, per-CPU GDT/TSS, IPI 0x40",
+                                         6.0),
+                                "smp hw: LAPIC+IOAPIC ... per-CPU GDT/TSS, IPI 0x40"))
+                results.append(("smp: AP 被 IPI 叫醒并通过调度器 idle 跑起来",
+                                wait_has("smp workers: 1 AP(s) ran via IPI (PASS)", 10.0),
+                                "smp workers: 1 AP(s) ran via IPI (PASS)"))
+                # P1 之后 BSP shell 与内存/分页系统仍然正常(AP 同时在线挂着 idle)
+                run("echo after-smp", wait=0.5)
+                results.append(("smp 后 BSP shell 仍正常", wait_has("after-smp", 5.0),
+                                "echo after-smp"))
+                run("debug ptest", wait=0.5)
+                results.append(("smp 后分页自测仍通过", wait_has("ptest: all good", 10.0),
+                                "ptest: all good"))
 
             # 中文的完整演示(点阵汉字/emoji/坏字节)搬到了磁盘程序 UTF8.BIN,
             # 由 hd 套件跑 —— 这个套件用的是裸内核镜像,上面没有 FAT/程序和字库盘。

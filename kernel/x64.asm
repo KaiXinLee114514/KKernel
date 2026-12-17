@@ -189,6 +189,10 @@ x64_build_bootinfo:
 ; ---------------------------------------------------------------------------
 x64_switch:
     cli
+    ; SMP P1:64 位内核仍用老的 8259/PIC 中断模型。32 位内核若已切到
+    ; IOAPIC,离开前必须把 IOAPIC 的 IRQ0/IRQ1 重定向项重新屏蔽,否则
+    ; 64 位内核的 PIC 中断会和 IOAPIC 重复投递(v=0x20/0x21 还缺 LAPIC EOI)。
+    call smp_legacy_irq_restore
     ; ---- 1) 清 PML4/PDPT/PD0/PD3(16 KiB)----
     mov edi, X64_PML4
     xor eax, eax

@@ -536,6 +536,7 @@ sched_pick:
 .go:
     ; eax = 选中的槽号
     mov [sched_cur], eax
+    mov [per_cpu_cur], eax              ; SMP P1: 每核 current(当前仍只调度 BSP)
     mov esi, eax
     imul esi, TCB_SIZE
     add esi, tcb_table
@@ -1119,6 +1120,7 @@ sched_abandon_current:
     je .idle
     ; eax = 槽号:切过去
     mov [sched_cur], eax
+    mov [per_cpu_cur], eax
     mov esi, eax
     imul esi, TCB_SIZE
     add esi, tcb_table
