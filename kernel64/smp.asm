@@ -187,9 +187,104 @@ cmd_smp:
     call con_print
 .nl:
     call con_newline
+    ; ---- 压测:所有核并发 lock inc + 自旋锁保护计数 ----
+    call smp_stress
     pop rsi
     pop rbx
     pop rax
+    ret
+
+; ---------------------------------------------------------------------------
+;  smp_stress: BSP 与所有在线 AP 各做 smp_n 次:
+;    (1) lock inc qword [smp_counter]       (原子,应精确 == (1+AP)*n)
+;    (2) 自旋锁保护下 inc qword [smp_locked] (普通 RMW,应同样精确)
+;    最后与 expected 比较打印 PASS/FAIL
+; ---------------------------------------------------------------------------
+smp_stress:
+    push rax
+    push rcx
+    push rdi
+    push r8
+    mov qword [smp_counter], 0
+    mov qword [smp_locked], 0
+    mov qword [smp_ap_done], 0
+    mov byte [smp_go], 1
+    ; BSP: lock inc 部分
+    mov rcx, [smp_n]
+.bsp_atom:
+    lock inc qword [smp_counter]
+    dec rcx
+    jnz .bsp_atom
+    ; BSP: 自旋锁部分
+    mov rcx, [smp_n]
+.bsp_lock:
+    lea rdi, [smp_lock]
+    call smp_spin_lock
+    inc qword [smp_locked]
+    lea rdi, [smp_lock]
+    call smp_spin_unlock
+    dec rcx
+    jnz .bsp_lock
+    ; 等 AP 全部完成
+.wait_ap:
+    mov rax, [smp_ap_done]
+    cmp rax, [smp_online]
+    jae .ap_ready
+    pause
+    jmp .wait_ap
+.ap_ready:
+    mov byte [smp_go], 0           ; 放 AP 回等待态
+    ; 期望值 = (1 + AP 数) * n
+    mov r8, [smp_online]
+    inc r8
+    mov rax, r8
+    mul qword [smp_n]
+    mov r8, rax                    ; expected
+    ; 打印
+    lea rsi, [msg_smp_st]
+    call con_print
+    mov rax, [smp_counter]
+    call con_print_dec64
+    lea rsi, [msg_smp_lk]
+    call con_print
+    mov rax, [smp_locked]
+    call con_print_dec64
+    lea rsi, [msg_smp_exp]
+    call con_print
+    mov rax, r8
+    call con_print_dec64
+    mov rax, [smp_counter]
+    cmp rax, r8
+    jne .fail
+    mov rax, [smp_locked]
+    cmp rax, r8
+    jne .fail
+    lea rsi, [msg_smp_pass]
+    call con_print
+    jmp .done
+.fail:
+    lea rsi, [msg_smp_fail]
+    call con_print
+.done:
+    pop r8
+    pop rdi
+    pop rcx
+    pop rax
+    ret
+
+; ---------------------------------------------------------------------------
+;  smp_spin_lock: rdi=锁地址(0=空闲,1=占用);用 xchg 的隐式 lock 前缀
+; ---------------------------------------------------------------------------
+smp_spin_lock:
+    mov al, 1
+.l:
+    xchg al, [rdi]
+    test al, al
+    jnz .l
+    ret
+
+smp_spin_unlock:
+    mov byte [rdi], 0
     ret
 
 ; ============================================================================
@@ -198,11 +293,23 @@ cmd_smp:
 align 8
 smp_online   dq 0
 smp_flags    times 256 db 0
+smp_go       db 0              ; 0=AP 等待; 1=开始压测
+align 8
+smp_n        dq 20000          ; 每核迭代次数
+smp_counter  dq 0              ; lock inc 原子计数器
+smp_locked   dq 0              ; 自旋锁保护的普通计数器
+smp_ap_done  dq 0              ; 完成压测的 AP 数
+smp_lock     db 0              ; 自旋锁
 name_smp     db 'smp', 0
 msg_smp      db 'smp: ', 0
 msg_smp_cpu  db ' CPU(s) online; APs: ', 0
 msg_smp_sp   db ' ', 0
 msg_smp_zero db 'BSP only', 0
+msg_smp_st   db 'smp stress: atomic=', 0
+msg_smp_lk   db ' locked=', 0
+msg_smp_exp  db ' expected=', 0
+msg_smp_pass db ' (PASS)', 10, 0
+msg_smp_fail db ' (FAIL)', 10, 0
 
 ; ============================================================================
 ;  AP trampoline(复制到 0x8000 执行;内部只用固定绝对地址,与链接地址无关)
@@ -275,10 +382,40 @@ tramp_lm64:
     mov rax, smp_flags
     mov byte [rax + rdx], 1
     lock inc qword [smp_online]
-.halt:
-    cli
-    hlt
-    jmp .halt
+.ap_wait:
+    ; 等 BSP 把 smp_go 置 1
+    mov rax, smp_go
+    cmp byte [rax], 0
+    je .ap_wait
+    ; ---- 压测: atomic lock inc 部分 ----
+    mov rcx, [smp_n]
+    mov rbx, smp_counter
+.ap_atom:
+    lock inc qword [rbx]
+    dec rcx
+    jnz .ap_atom
+    ; ---- 压测: 自旋锁部分 ----
+    mov rcx, [smp_n]
+    mov rbx, smp_lock
+.ap_lock:
+    mov al, 1
+.spin:
+    xchg al, [rbx]
+    test al, al
+    jnz .spin
+    inc qword [smp_locked]
+    mov byte [rbx], 0
+    dec rcx
+    jnz .ap_lock
+    ; 完成计数 +1
+    mov rbx, smp_ap_done
+    lock inc qword [rbx]
+    ; 等 BSP 清 smp_go 后回去等下一轮
+.ap_wait0:
+    mov rax, smp_go
+    cmp byte [rax], 0
+    jne .ap_wait0
+    jmp .ap_wait
 
 align 8
 tramp_gdt32:

@@ -1962,10 +1962,14 @@ def main() -> int:
                 results.append(("gui:再次 Esc 退出", False, "(前序失败,跳过)"))
 
             # ---- SMP:QEMU -smp 2 → INIT-SIPI-SIPI 拉起 AP(APIC ID 1) ----
-            k64_run("smp", 1.5)
+            k64_run("smp", 3.0)
             results.append(("smp: 2 CPU 上线(INIT-SIPI-SIPI + AP trampoline)",
-                            wait_has("2 CPU(s) online", 6.0) and has("APs: 1"),
+                            wait_has("2 CPU(s) online", 8.0) and has("APs: 1"),
                             "smp: 2 CPU(s) online; APs: 1"))
+            results.append(("smp: 双核并发压测(原子 lock inc + 自旋锁)",
+                            wait_has("smp stress:", 20.0) and has("(PASS)")
+                            and has("atomic=40000") and has("locked=40000"),
+                            "smp stress: atomic=40000 locked=40000 expected=40000 (PASS)"))
 
             # reboot:64 位内核用 0xCF9 复位,QEMU -no-reboot 下应当直接退出
             mon.type_text("reboot")
