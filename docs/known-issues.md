@@ -193,16 +193,16 @@ With those fixes the driver reports `SVGA ok=1`, `FB_OFFSET=0 WIDTH=0x320 HEIGHT
 
 **Still open**: on VMware Workstation the display surface appears to be only ~1 MiB and to start at `fb + 0x100000`; a full 800x600x32 frame is therefore cut to the top 328 rows and shifted. A probe pattern read back from the screen proves it: drawing at `fb + 0x100000` shows rows 0..327 1:1 and rows 328+ stay black; drawing at `fb` shows source row 327 at screen row 0. VBE `4F07` "set display start = 0" has no effect, and pushing a full-screen SVGA UPDATE on every flush does not help either. The driver mode itself can render correctly for the first frames (seen once: 9 clean lines) before something falls back to the legacy path; the next suspects are the SVGA registers after `4F02`, the VBE `ModeInfoBlock`, and the VGA CRTC display-start registers. **Workaround**: on VirtualBox the boot stub detects the VBE OEM string `"VirtualB"` and falls back to VGA text mode; the 64-bit console is unaffected (it draws straight to the LFB and works).
 
-## 13. 32-bit SMP P0 limits (added 2026-12)
+## 13. 32-bit SMP P1 limits (updated 2026-12)
 
-The 32-bit kernel can bring up APs and run the `smp` stress test under `-smp 2`, but this is a bring-up milestone, not full SMP:
+The 32-bit kernel now routes IRQ0/IRQ1 through the I/O APIC, gives each CPU its own GDT/TSS, wakes APs with an IPI, and runs the `smp` stress round on APs under `-smp 2`/`-smp 4`. This is still a partial P1 milestone, not full SMP:
 
-- APs run with `IF=0`, their local APICs stay software-disabled, and they only wait for `smp_go` / run the stress loop; they never enter the scheduler. All ordinary threads, including the shell threads, still run on the BSP.
+- APs have `IF=1` and their local APICs enabled, and idle in `hlt` waiting for IPI vector 0x40. They still never enter the scheduler: all ordinary threads, including the shell threads, continue to run on the BSP. There are no per-CPU runqueues, load balancing, or TLB shootdown yet, and ring 3 on APs is not supported.
+- Scheduler/process/FAT/USB/net locking has not been added for concurrent AP scheduling. The P1 changes only make the existing spinlocks spin with `pause` instead of `sti; hlt`, and make PIT/keyboard send LAPIC EOI after the PIC EOI (gated by `lapic_eoi_on`). The `smp` stress round still holds `console_mutex`, so other shell output waits.
 - No ACPI MADT parsing: APIC IDs 1..8 are probed blindly and bring-up stops at the first timeout.
-- No per-CPU GDT/TSS and no TLB shootdown; timer/keyboard interrupts still come from the 8259 PIC to the BSP only, exactly as before.
-- AP stacks are 4 KiB pages borrowed from `pmem_alloc` at boot; there is no reclamation path yet.
-- `smp` holds `console_mutex` across the stress round, so output from other shells waits until it finishes.
-- `make -s test-smp` is the `-smp 2` regression test; `make -s test-shell` stays single-CPU.
+- AP stacks are 4 KiB pages borrowed from `pmem_alloc` at boot; there is no reclamation path. The flat 32-bit image is about 253 KiB of its 256 KiB ceiling (~9 KiB free).
+- `start64` hands off to K64's legacy PIC interrupt model: `x64_switch` calls `smp_legacy_irq_restore` to mask the IOAPIC IRQ0/IRQ1 entries and clear `lapic_eoi_on`. Any future IOAPIC route added to the 32-bit kernel must be restored here too, or K64's vectors 0x20/0x21 will be duplicated / stuck in LAPIC in-service without LAPIC EOI.
+- `make -s test-smp` is the `-smp 2` regression test (online/stress/hw/workers lines plus shell and `debug ptest` after the stress); `test-shell` stays single-CPU; `test-hda`/`test-k64` remain green. A 32-bit multi-process/multi-shell acceptance run under `-smp 2` is still future work.
 
 ## 14. 64-bit SMP (M16-4/5) limits (added 2026-12)
 

@@ -80,8 +80,10 @@ style [name]  change the prompt style: kao (kaomoji (・ω・), errors become (�
 pci [b:s.f]   PCI bus enumeration: bare pci lists every device on the bus, add an address like 0:1.2
               to see one device in detail
 uptime        how long since boot (includes the tick count, e.g. up 4 s (432 ticks at 100 Hz))
-smp           SMP P0: online CPU count + APIC IDs, then a concurrent atomic/spinlock stress test
-              (e.g. `smp: 2 CPU(s) online; APs: 1` and `smp stress: atomic=40000 locked=40000 expected=40000 (PASS)`)
+smp           SMP P1: online CPU count + APIC IDs, hardware/interrupt mode (IOAPIC IRQ0/1->BSP,
+              PIC masked, per-CPU GDT/TSS, IPI 0x40), then a concurrent atomic/spinlock stress test
+              (e.g. `smp: 2 CPU(s) online; APs: 1`, `smp stress: atomic=40000 locked=40000 expected=40000 (PASS)`,
+              and `smp workers: 1 AP(s) ran via IPI (PASS)`)
 sleep <sec>   sleep that many seconds with hlt (idle doesn't burn CPU; max 3600 s)
 ps            list kernel threads (number / name / ticks received / how often scheduled)
 spawn [who]   start a demo thread (alpha / beta each print a line per second; no argument starts them

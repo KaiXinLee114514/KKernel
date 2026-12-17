@@ -343,31 +343,40 @@ so kaomoji have a lot more material to work with.
 
 ![Moe-style prompt](screenshot-style-moe.png)
 
-## 32-bit SMP P0 (INIT-SIPI-SIPI bring-up + stress test)
+## 32-bit SMP P1 (APIC/IOAPIC + per-CPU + IPI + AP idle)
 
-The 32-bit kernel now has a first SMP milestone. It does not touch the 8259 PIC, the PIT or the IDT interrupt path: the BSP keeps taking IRQ0/IRQ1 exactly as before, and every AP runs with `IF=0` and its own local APIC left software-disabled, so no interrupt is ever delivered to an AP.
+The 32-bit kernel has moved past the P0 bring-up. The BSP now routes IRQ0/IRQ1 through the I/O APIC and the local APIC, APs have their own GDT/TSS and leave the polling loop for an `IF=1` `hlt` idle loop woken by an IPI. The scheduler is still BSP-only: APs can be woken by IPI for the `smp` stress round, but they do not enter the thread scheduler yet.
 
 ```
-smp_init (kernel/smp.asm, called from kmain right after ime_load, with IF temporarily cleared)
-  paging_map(0xFEE00000, 0xFEE00000, 0x1B)  map one 4 KiB LAPIC MMIO page (PCD/PWT)
-  copy the real-mode trampoline to 0x8000  save BSP CR0/CR3/CR4 and GDTR for the AP
-  IA32_APIC_BASE (MSR 0x1B) bit 11 = 1     enable the BSP's local APIC; SPIV (0xF0) = 0x1FF
-  for APIC ID 1..8: INIT (0x4500) -> deassert (0x8500) -> SIPI (0x4608) twice
-                    wait until smp_online reaches the candidate ID, or ~300 ms timeout
-AP trampoline (0x8000)
-  real mode -> PE=1 -> 32-bit protected mode, load BSP CR4/CR3/CR0, load the BSP's saved GDTR,
-  far jump to ap32_entry in kernel/smp.asm; each AP uses a 4 KiB stack page from pmem_alloc
-AP loop (IF stays 0 forever)
-  set smp_flags[id] = 1, lock inc smp_online, wait for smp_go
-  run 20000 x lock inc dword [smp_counter]
-  run 20000 x (xchg-byte spinlock around a plain inc dword [smp_locked])
-  lock inc smp_ap_done, wait for smp_go = 0, repeat
+smp_init (kernel/smp.asm, called from kmain right after ime_load, IF temporarily cleared)
+  paging_map LAPIC 0xFEE00000 and IOAPIC 0xFEC00000 (4 KiB each, PCD/PWT)
+  mask every 8259 PIC IRQ line; program IOAPIC redirection entries:
+    IRQ0 (PIT)  -> vector 0x20, fixed delivery, physical destination = BSP APIC ID
+    IRQ1 (KBD)  -> vector 0x21, fixed delivery, physical destination = BSP APIC ID
+  enable BSP LAPIC (IA32_APIC_BASE MSR bit 11, SPIV 0x1FF); set lapic_eoi_on
+  other IDs masked; PIT/keyboard IRQ handlers send LAPIC EOI at 0xFEE000B0 when lapic_eoi_on
+  install IPI vector 0x40 stub and spurious-vector 0xFF stub
+  copy trampoline to 0x8000, INIT-SIPI-SIPI APIC IDs 1..8 (blind, no ACPI MADT)
+AP entry (ap32_entry)
+  copy the BSP GDT into this CPU's per_cpu_gdt slot, patch TSS descriptor 0x28 to this
+  CPU's per_cpu_tss (clear BSP's busy bit to 0x89), patch DF TSS 0x30, load own GDTR
+  zero/init own TSS (esp0 = AP stack top, ss0 = 0x10, iomap = TSS_SIZE), ltr 0x28
+  enable own LAPIC (SPIV 0x1FF), initialize per_cpu_cur/ipi/ran, IF=1, hlt in idle loop
+IPI (vector 0x40)
+  BSP sets smp_go + sends fixed IPI to each online AP; AP handler increments per_cpu_ipi
+  AP wakes from hlt, sees smp_go and per_cpu_ran==0, runs 20000 lock inc + 20000
+  xchg-spinlock increments, sets per_cpu_ran=1, lock inc smp_ap_done, returns to hlt
 BSP stress (smp command)
-  do the same 20000 + 20000 work, wait for smp_ap_done >= smp_online, then print:
-  smp stress: atomic=40000 locked=40000 expected=40000 (PASS)   expected = (1 + APs) * 20000
+  same 20000+20000 work, waits for smp_ap_done, prints:
+  smp: N CPU(s) online; APs: <IDs>
+  smp hw: LAPIC+IOAPIC (IRQ0/1->BSP), PIC masked, per-CPU GDT/TSS, IPI 0x40
+  smp stress: atomic=40000 locked=40000 expected=40000 (PASS)
+  smp workers: 1 AP(s) ran via IPI (PASS)
 ```
 
-There is no ACPI MADT parsing: like the 64-bit kernel, `smp_init` blindly fires INIT/SIPI at APIC IDs 1..8 and stops at the first timeout. The code is intentionally small because only bring-up and the stress test are in scope: APs do not enter the scheduler, there is no per-CPU GDT/TSS, no TLB shootdown, and all normal kernel threads still run on the BSP. `smp` prints `smp: N CPU(s) online; APs: <IDs...>` (or `BSP only` when no AP responded) before running the stress; the whole command holds the console mutex so two shells cannot interleave stress rounds.
+`kernel/pit.asm` and `kernel/keyboard.asm` send the additional LAPIC EOI after the legacy PIC EOI when `lapic_eoi_on` is set; `kernel/lock.asm` spinlocks were changed from `sti; hlt` waiting to `pause` spinning so an AP without a timer tick can never sleep forever on a lock. `sched.asm` records the BSP's current slot in `per_cpu_cur`, but per-CPU runqueues, load balancing, ring-3 on APs, TLB shootdown, and scheduler/process/FAT/USB/net locking are **not** implemented yet. `smp_init` still has no ACPI MADT parsing: APIC IDs 1..8 are probed blindly and bring-up stops at the first timeout.
 
-The 32-bit kernel image is still a flat binary with a 256 KiB ceiling. The AP stacks are therefore borrowed from the physical page pool at boot instead of being static data (static 8 x 4 KiB would not fit in the remaining kernel image space). `make -s test-smp` boots `qemu-system-i386 -smp 2` and asserts the two exact output lines; `make -s test-shell` remains a single-CPU run, and `make -s test-hda` covers the non-SMP disk path.
+Handoff to the 64-bit kernel: `x64_switch` calls `smp_legacy_irq_restore` before switching modes. It masks the IOAPIC IRQ0/IRQ1 entries and clears `lapic_eoi_on`, because `K64` still uses the 8259 PIC interrupt model with its own IDT; leaving the IOAPIC entries active would duplicate vectors 0x20/0x21 and leave LAPIC in-service bits stuck (no LAPIC EOI in K64's handlers).
+
+The 32-bit kernel image is still a flat binary with a 256 KiB ceiling (P1 uses about 253 KiB, leaving only ~9 KiB). AP stacks are borrowed from the physical page pool at boot instead of static data, with no reclaim path. `make -s test-smp` boots `qemu-system-i386 -smp 2` and asserts the online/stress/hw/workers lines plus shell and `debug ptest` after the stress; `-smp 4` manually reports `smp: 4 CPU(s) online; APs: 1 2 3`, `atomic=80000 ... (PASS)`, and `3 AP(s) ran via IPI (PASS)`. `make -s test-shell`, `test-hda`, and `test-k64` remain green.
 

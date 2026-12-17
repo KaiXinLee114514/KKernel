@@ -22,7 +22,7 @@ Things you could pick up next:
 - **One address space per thread**: ring 3 exists, but the address-space state is still global (only one shell runs a program at a time); `space_*` has to be attached to threads before several processes can run at once
 - **The next layer of rc.conf**: `RC.CONF` (key=value) already manages "which programs run at boot" and the event log (see [docs/rc-conf.md](rc-conf.md)); still missing are dependencies (`after=` / `requires=`), `stop` (services are one-shot programs) and retry-on-failure
 
-## M16: SMP Roadmap (K64 M16-1..5 + 32-bit P0 done; next M16-7)
+## M16: SMP Roadmap (K64 M16-1..5 + 32-bit P0 done; M16-7 partial)
 
 The 64-bit kernel (`K64`) has M16-1..M16-5 done (per-CPU data/locks, IPI-driven scheduling, multi-core ring 3); M16-7 remains for the 32-bit kernel. Status is updated here when a step lands.
 
@@ -35,7 +35,7 @@ The 64-bit kernel (`K64`) has M16-1..M16-5 done (per-CPU data/locks, IPI-driven 
 | M16-4 | IPI + per-CPU scheduling | IPI resched (LAPIC ICR destination shorthand all-excluding-self, vector `0x40`), shared runqueue + per-CPU current/idle TCBs (work stealing, no affinity), APs enter the scheduler idle loop, `smpmt` two-thread barrier/join; `mt` still works | two cores run kernel threads and join with correct counts (`smpmt: done=2 cpu_mask=<2+ bits> (PASS)`) | done (`b1f04e6`) |
 | M16-5 | Multi-core user mode | per-CPU TSS (GDT `0x28 + cpu*16`, `ltr` on each AP) + per-thread 8 KiB kernel stacks with per-CPU TSS.rsp0, `ksc_init` per AP (STAR/LSTAR/SFMASK are per-CPU MSRs), ring 3 on APs, `ring3mt` two concurrent user threads | `ring3` works on any CPU; `ring3mt: done=2 cpu_mask=<2+ bits> (PASS)`; test-k64 assertions | done (`b1f04e6`) |
 | M16-6 | 32-bit kernel P0 | 32-bit `smp.asm`: map LAPIC with `paging_map`, INIT-SIPI-SIPI, 32-bit AP trampoline sharing BSP page tables/GDT, `smp` command + stress; PIC/PIT untouched | `qemu-system-i386 -smp 2` -> `smp: 2 CPU(s) online; APs: 1` + PASS | done (`3ea6063`) |
-| M16-7 | 32-bit kernel P1 | PIC/PIT -> LAPIC/IOAPIC; per-CPU GDT/TSS/current task; IPI; per-CPU runqueues; lock scheduler/process/FAT/console/USB/net | 32-bit multi-process/multi-shell under `-smp 2` | planned (large) |
+| M16-7 | 32-bit kernel P1 | PIC/PIT -> LAPIC/IOAPIC; per-CPU GDT/TSS/current task; IPI; per-CPU runqueues; lock scheduler/process/FAT/console/USB/net | 32-bit multi-process/multi-shell under `-smp 2` | **partial** (`41c1be6`): IOAPIC IRQ0/IRQ1->BSP + PIC masked, per-CPU GDT/TSS/current, IPI 0x40, AP `IF=1` idle/hlt + IPI wake stress, tests/docs; **remaining**: per-CPU runqueues + AP scheduler loop, ring 3 on APs, TLB shootdown, and scheduler/process/FAT/console/USB/net locks |
 
 Lock ordering rule to keep in mind for M16-3+: console -> scheduler -> FAT (never the reverse); locks taken in IRQ context must be safe against the same lock held in normal context (use IRQ-save/restore helpers). Keep `K64.BIN` below the 128 KiB loader limit.
 

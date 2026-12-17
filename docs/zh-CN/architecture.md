@@ -351,31 +351,40 @@ kaomoji 能用的素材多了一大把。
 
 ![萌样式提示符](../screenshot-style-moe.png)
 
-## 32 位 SMP P0(INIT-SIPI-SIPI 拉起 AP + 压测)
+## 32 位 SMP P1(APIC/IOAPIC + per-CPU + IPI + AP idle)
 
-32 位内核有了第一个 SMP 里程碑。它不动 8259 PIC、PIT 和 IDT 的中断路径:BSP 照旧收 IRQ0/IRQ1;每个 AP 全程 `IF=0`,自己的本地 APIC 也保持软件关闭状态,所以中断永远不会送到 AP。
+32 位内核已经走过 P0 拉起阶段。BSP 现在把 IRQ0/IRQ1 改走 I/O APIC + 本地 APIC;每个 AP 有自己的 GDT/TSS,从轮询循环搬进 `IF=1` 的 `hlt` 空闲循环,由 IPI 叫醒。调度器仍然只在 BSP 上跑:AP 能被 IPI 叫起来跑 `smp` 压测,但还没进线程调度器。
 
 ```
 smp_init(kernel/smp.asm,在 kmain 里 ime_load 之后调用,调用期间临时关 IF)
-  paging_map(0xFEE00000, 0xFEE00000, 0x1B)  映射 4 KiB 的 LAPIC MMIO 页(PCD/PWT)
-  把实模式 trampoline 复制到 0x8000          给 AP 保存 BSP 的 CR0/CR3/CR4 和 GDTR
-  IA32_APIC_BASE(MSR 0x1B) bit 11 = 1        开 BSP 的本地 APIC;SPIV(0xF0)= 0x1FF
-  APIC ID 1..8 依次:INIT(0x4500)→ deassert(0x8500)→ SIPI(0x4608) 发两次
-                    等 smp_online 达到当前候选 ID,否则约 300 ms 超时
-AP trampoline(0x8000)
-  实模式 → PE=1 → 32 位保护模式,载入 BSP 的 CR4/CR3/CR0,载入 BSP 保存的 GDTR,
-  远跳到 kernel/smp.asm 的 ap32_entry;每个 AP 的 4 KiB 栈页由 pmem_alloc 从物理页池借出
-AP 循环(IF 永远为 0)
-  置 smp_flags[id] = 1,lock inc smp_online,等 smp_go
-  跑 20000 次 lock inc dword [smp_counter]
-  跑 20000 次(xchg 字节自旋锁保护普通 inc dword [smp_locked])
-  lock inc smp_ap_done,等 smp_go = 0,回到等待
+  paging_map LAPIC 0xFEE00000 和 IOAPIC 0xFEC00000(各 4 KiB,PCD/PWT)
+  把 8259 PIC 的所有 IRQ 线屏蔽;配置 IOAPIC 重定向表:
+    IRQ0(PIT) → 向量 0x20,固定投递,物理目标 = BSP APIC ID
+    IRQ1(键盘) → 向量 0x21,固定投递,物理目标 = BSP APIC ID
+  开 BSP LAPIC(IA32_APIC_BASE MSR bit11,SPIV 0x1FF);置 lapic_eoi_on
+  其余项屏蔽;PIT/键盘 IRQ 处理程序在 lapic_eoi_on 时再向 0xFEE000B0 发 LAPIC EOI
+  安装 IPI 向量 0x40 的 stub 和伪中断向量 0xFF 的 stub
+  复制 trampoline 到 0x8000,对 APIC ID 1..8 盲发 INIT-SIPI-SIPI(不解析 ACPI MADT)
+AP 入口(ap32_entry)
+  把 BSP GDT 复制到本核 per_cpu_gdt 槽,把 0x28 TSS 描述符改指本核 per_cpu_tss
+  (清掉 BSP 留下的 busy 位,改回 0x89),把 0x30 DF TSS 对齐到全局 df_tss,载入本核 GDTR
+  清零并初始化本核 TSS(esp0 = AP 栈顶,ss0 = 0x10,iomap = TSS_SIZE),ltr 0x28
+  开本核 LAPIC(SPIV 0x1FF),初始化 per_cpu_cur/ipi/ran,开 IF,在 idle 循环里 hlt
+IPI(向量 0x40)
+  BSP 置 smp_go 并向每个在线 AP 发固定 IPI;AP 处理程序先 per_cpu_ipi + 1
+  AP 被 hlt 唤醒后看到 smp_go 且 per_cpu_ran==0,跑 20000 次 lock inc + 20000 次
+  xchg 自旋锁自增,置 per_cpu_ran=1,lock inc smp_ap_done,回到 hlt
 BSP 压测(smp 命令)
-  自己也做同样的 20000 + 20000 次,等 smp_ap_done >= smp_online,然后打印:
-  smp stress: atomic=40000 locked=40000 expected=40000 (PASS)   expected = (1 + AP 数) * 20000
+  自己也做同样的 20000+20000 次,等 smp_ap_done,打印:
+  smp: N CPU(s) online; APs: <ID...>
+  smp hw: LAPIC+IOAPIC (IRQ0/1->BSP), PIC masked, per-CPU GDT/TSS, IPI 0x40
+  smp stress: atomic=40000 locked=40000 expected=40000 (PASS)
+  smp workers: 1 AP(s) ran via IPI (PASS)
 ```
 
-不解析 ACPI MADT:和 64 位内核一样,`smp_init` 对 APIC ID 1..8 盲发 INIT/SIPI,遇到第一个超时就停。范围只到拉起 AP 和压测,所以代码刻意保持很小:AP 不进调度器,没有 per-CPU GDT/TSS,没有 TLB shootdown,普通内核线程仍然全跑在 BSP 上。`smp` 在压测前打印 `smp: N CPU(s) online; APs: <ID...>`(没有 AP 响应时是 `BSP only`);整条命令持有控制台互斥锁,避免两条 shell 的压测轮次交错。
+`kernel/pit.asm` 和 `kernel/keyboard.asm` 在 `lapic_eoi_on` 置位后,会在老 PIC EOI 之外再发 LAPIC EOI;`kernel/lock.asm` 的自旋锁从 `sti; hlt` 等锁改成 `pause` 原地自旋,避免没有定时器 tick 的 AP 在锁上永远睡死。`sched.asm` 会把 BSP 当前槽号写进 `per_cpu_cur`,但每核 runqueue、负载均衡、AP 上的 ring 3、TLB shootdown、调度器/进程表/FAT/USB/网络的锁**都还没做**。`smp_init` 仍不解析 ACPI MADT:对 APIC ID 1..8 盲发 INIT/SIPI,遇到第一个超时就停。
 
-32 位内核镜像还是扁平二进制,有 256 KiB 上限。AP 栈因此不是静态数据(8×4 KiB 静态数组塞不进剩下的镜像空间),而是开机时从物理页池借。`make -s test-smp` 用 `qemu-system-i386 -smp 2` 启动并断言那两行精确输出;`make -s test-shell` 仍是单核测试,`make -s test-hda` 覆盖非 SMP 的磁盘路径。
+切到 64 位内核的交接:`x64_switch` 在换模式前调用 `smp_legacy_irq_restore`,把 IOAPIC 的 IRQ0/IRQ1 项重新屏蔽并清掉 `lapic_eoi_on`。因为 `K64` 仍走 8259 PIC 中断模型和自己的 IDT;如果 IOAPIC 项还开着,向量 0x20/0x21 会被重复投递,而且 K64 的处理程序不发 LAPIC EOI,本地 APIC 的 in-service 位会卡住。
+
+32 位内核镜像仍是扁平二进制,上限 256 KiB(P1 已用约 253 KiB,只剩约 9 KiB)。AP 栈依旧开机时从物理页池借,没有回收路径。`make -s test-smp` 用 `qemu-system-i386 -smp 2` 启动并断言 online/stress/hw/workers 四行,压测后再断言 shell 和 `debug ptest`;手动 `-smp 4` 会报 `smp: 4 CPU(s) online; APs: 1 2 3`、`atomic=80000 ... (PASS)`、`3 AP(s) ran via IPI (PASS)`。`test-shell`、`test-hda`、`test-k64` 保持全绿。
 

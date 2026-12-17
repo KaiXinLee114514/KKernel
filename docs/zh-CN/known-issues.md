@@ -318,16 +318,16 @@ CR2 不在镜像窗口/堆窗口里(比如程序把指针玩飞了、栈溢出�
 
 **仍未解决**:在 VMware Workstation 上,显示面似乎只有约 1 MiB,而且起点在 `fb + 0x100000`,所以一帧完整的 800x600x32 会被裁成上面 328 行并整体错位。探针测试(画像素再读屏)证实:画在 `fb + 0x100000` → 屏幕 0..327 行与源数据逐行 1:1,328 行以后纯黑;画在 `fb` → 屏幕第 0 行显示的是源第 327 行。VBE `4F07`(显示起点归零)无效;每次 flush 都推整屏 SVGA UPDATE 也无效。驱动模式本身在前几帧能正确出图(只见到过一次:9 行干净日志),之后会掉回 legacy 路径;下一步可疑对象:执行 `4F02` 之后的 SVGA 寄存器、VBE `ModeInfoBlock`、以及 VGA CRTC 的 display-start 寄存器。**临时绕过**:VirtualBox 上引导 stub 检测到 VBE OEM 字符串 `"VirtualB"` 会回退到 VGA 文本模式;64 位控制台不受影响(它直接画 LFB,正常)。
 
-## 13. 32 位 SMP P0 的边界(2026-12 加)
+## 13. 32 位 SMP P1 的边界(2026-12 更新)
 
-32 位内核已经能在 `-smp 2` 下拉起 AP 并跑 `smp` 压测,但这是"拉起 AP"的里程碑,不是完整 SMP:
+32 位内核现在把 IRQ0/IRQ1 改走 I/O APIC、每核有独立 GDT/TSS、用 IPI 叫醒 AP,并在 `-smp 2`/`-smp 4` 下让 AP 跑 `smp` 压测。但这仍只是 P1 的部分里程碑,不是完整 SMP:
 
-- AP 全程 `IF=0`,本地 APIC 保持软件关闭;它只做"等 `smp_go` / 跑压测循环",永远不进调度器。普通内核线程(包括 4 条 shell 线程)仍然全在 BSP 上跑。
+- AP 开 `IF=1`,本地 APIC 已使能,平时在 `hlt` 里等 IPI 向量 0x40。AP 仍然不进调度器:普通内核线程(包括 shell 线程)继续全跑在 BSP 上。还没有每核 runqueue、负载均衡、TLB shootdown,AP 上的 ring 3 也不支持。
+- 调度器/进程表/FAT/USB/网络还没有为 AP 并发调度加锁。P1 只把现有自旋锁从 `sti; hlt` 等锁改成 `pause` 自旋,并让 PIT/键盘在 PIC EOI 后再发 LAPIC EOI(由 `lapic_eoi_on` 控制)。`smp` 压测期间仍持有 `console_mutex`,其他 shell 输出要等这一轮结束。
 - 不解析 ACPI MADT:对 APIC ID 1..8 盲发 INIT/SIPI,遇到第一个超时就停。
-- 没有 per-CPU GDT/TSS,也没有 TLB shootdown;定时器和键盘中断仍然只从 8259 PIC 送到 BSP,和以前一样。
-- AP 栈是开机时从 `pmem_alloc` 借的 4 KiB 页,目前没有回收路径。
-- `smp` 压测期间持有 `console_mutex`,其他 shell 的输出要等这一轮结束。
-- `make -s test-smp` 是 `-smp 2` 的回归测试;`make -s test-shell` 仍是单核。
+- AP 栈是开机时从 `pmem_alloc` 借的 4 KiB 页,没有回收路径。32 位扁平镜像约 253 KiB,离 256 KiB 上限只剩约 9 KiB。
+- `start64` 要把中断交还给 K64 的老 8259 PIC 模型:`x64_switch` 调用 `smp_legacy_irq_restore` 屏蔽 IOAPIC 的 IRQ0/IRQ1 项并清掉 `lapic_eoi_on`。以后 32 位内核再加 IOAPIC 路由也必须在这里恢复,否则 K64 的向量 0x20/0x21 会重复投递,或因没有 LAPIC EOI 卡在 in-service。
+- `make -s test-smp` 是 `-smp 2` 的回归测试(online/stress/hw/workers 四行,压测后再测 shell 和 `debug ptest`);`test-shell` 仍是单核;`test-hda`/`test-k64` 保持全绿。`-smp 2` 下 32 位多进程/多 shell 的验收还没做。
 
 ## 14. 64 位 SMP（M16-4/5）的边界(2026-12 加)
 
