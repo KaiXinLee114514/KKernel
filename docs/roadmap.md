@@ -22,7 +22,7 @@ Things you could pick up next:
 - **One address space per thread**: ring 3 exists, but the address-space state is still global (only one shell runs a program at a time); `space_*` has to be attached to threads before several processes can run at once
 - **The next layer of rc.conf**: `RC.CONF` (key=value) already manages "which programs run at boot" and the event log (see [docs/rc-conf.md](rc-conf.md)); still missing are dependencies (`after=` / `requires=`), `stop` (services are one-shot programs) and retry-on-failure
 
-## M16: SMP Roadmap (in progress)
+## M16: SMP Roadmap (K64 M16-1..3 + 32-bit P0 done; next M16-4/5/7)
 
 The 64-bit kernel (`K64`) got its first two SMP milestones; the plan below is the work-in-progress track. Status is updated here when a step lands.
 
@@ -31,10 +31,10 @@ The 64-bit kernel (`K64`) got its first two SMP milestones; the plan below is th
 | M16-0 | Prep | Source backup, read `start.asm`/`idt.asm`/`sched.asm`/`x64.asm`/`qemu_test.py` | — | done |
 | M16-1 | Bring APs up | LAPIC enable (MMIO `0xFEE00000`), blind INIT-SIPI-SIPI to APIC IDs 1..8, `0x8000` AP trampoline (real -> 32-bit -> long mode), per-AP stack in `.bss`, `smp` command | `-smp 2` prints `smp: 2 CPU(s) online; APs: 1` | done (`bfc0ee7`) |
 | M16-2 | APs do real work | APs wait on `smp_go`; each core does 20000 `lock inc` + 20000 spinlock(xchg)-protected increments; `smp stress: atomic=… locked=… expected=… (PASS)`; `smp_spin_lock/unlock` | `-smp 2` -> `atomic=40000 locked=40000 … (PASS)`; `-smp 4` -> `80000` | done (`338d3c1`) |
-| M16-3 | Per-CPU data + kernel locks | GS base MSR -> per-CPU block (id, LAPIC ID, stack, ticks, current thread); spinlocks for console / FAT / scheduler / page allocator; `cpu` command | multi-core stress leaves shell/FAT consistent; lock stats visible | in progress |
+| M16-3 | Per-CPU data + kernel locks | GS base MSR -> per-CPU block (id, LAPIC ID, stack, ticks, current thread); spinlocks for console / FAT / scheduler / page allocator; `cpu` command | multi-core stress leaves shell/FAT consistent; lock stats visible | done (`500f8e5`) |
 | M16-4 | IPI + per-CPU scheduling | IPI (ICR fixed/dest-shortest + vector 0x20), per-CPU runqueue + load balancing; APs enter the scheduler loop; `mt` runs on both cores | two cores run threads and join with correct counts | planned |
 | M16-5 | Multi-core user mode | per-CPU TSS/kernel stack, ring 3 on APs, KSC syscall concurrency safety | `ring3` works on an AP; concurrent user-thread stress | planned |
-| M16-6 | 32-bit kernel P0 | 32-bit `smp.asm`: map LAPIC with `paging_map`, INIT-SIPI-SIPI, 32-bit AP trampoline sharing BSP page tables/GDT, `smp` command + stress; PIC/PIT untouched | `qemu-system-i386 -smp 2` -> `smp: 2 CPU(s) online; APs: 1` + PASS | in progress |
+| M16-6 | 32-bit kernel P0 | 32-bit `smp.asm`: map LAPIC with `paging_map`, INIT-SIPI-SIPI, 32-bit AP trampoline sharing BSP page tables/GDT, `smp` command + stress; PIC/PIT untouched | `qemu-system-i386 -smp 2` -> `smp: 2 CPU(s) online; APs: 1` + PASS | done (`3ea6063`) |
 | M16-7 | 32-bit kernel P1 | PIC/PIT -> LAPIC/IOAPIC; per-CPU GDT/TSS/current task; IPI; per-CPU runqueues; lock scheduler/process/FAT/console/USB/net | 32-bit multi-process/multi-shell under `-smp 2` | planned (large) |
 
 Lock ordering rule to keep in mind for M16-3+: console -> scheduler -> FAT (never the reverse); locks taken in IRQ context must be safe against the same lock held in normal context (use IRQ-save/restore helpers). Keep `K64.BIN` below the 128 KiB loader limit.
