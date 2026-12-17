@@ -329,3 +329,14 @@ CR2 不在镜像窗口/堆窗口里(比如程序把指针玩飞了、栈溢出�
 - `smp` 压测期间持有 `console_mutex`,其他 shell 的输出要等这一轮结束。
 - `make -s test-smp` 是 `-smp 2` 的回归测试;`make -s test-shell` 仍是单核。
 
+## 14. 64 位 SMP（M16-4/5）的边界(2026-12 加)
+
+K64 现在有每核调度、IPI resched 和 AP 上的 ring 3,但仍是小型协作式 SMP 内核:
+
+- **计时器不抢占**:正在运行的内核线程只有主动 yield、sleep、block,或 AP 空闲并收到 resched IPI 时才会被切走。IPI 处理程序会置 `gs:[PERCPU_RESCHED]` 并计数,但目前没有运行中的线程检查它。
+- **只有一张共享运行队列**:没有每核 runqueue、没有 CPU 亲和性,也没有显式负载均衡;任何空闲核都能认领下一个 READY TCB。`smp` 压测在 AP 的 idle 循环里执行,AP 上跑重内核线程时可能推迟压测。
+- **没有 TLB shootdown**:所有核共享同一个地址空间和页表;没有每进程页表和 `fork`。`ring3`/`ring3mt` 在这个全局用户地址空间里运行演示(`ring3mt` 是同程序的兩份拷贝 + 不同用户栈),`ring3_running` 保证同一时间只跑其中一种命令。
+- **每核 MSR 必须在每个 AP 上初始化**:`STAR`/`LSTAR`/`SFMASK` 是每核独立的;trampoline 在每个 AP 上都会调用 `ksc_init`(漏掉它会让 AP 上第一次 `syscall` 触发 `EXCEPTION #6 ... cs=0`)。以后新增每核 MSR 也要同样处理。
+- **盲拉 AP**:不解析 ACPI MADT;对 APIC ID 1..8 盲发 INIT/SIPI,遇到第一个超时就停(与 32 位内核相同)。
+- 锁计数仍是全局的,不是每把锁各自计数;`con_lock` 不可重入,`fs_lock` 锁住整次文件系统调用而不是单个扇区缓冲。
+

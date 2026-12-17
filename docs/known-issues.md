@@ -204,3 +204,14 @@ The 32-bit kernel can bring up APs and run the `smp` stress test under `-smp 2`,
 - `smp` holds `console_mutex` across the stress round, so output from other shells waits until it finishes.
 - `make -s test-smp` is the `-smp 2` regression test; `make -s test-shell` stays single-CPU.
 
+## 14. 64-bit SMP (M16-4/5) limits (added 2026-12)
+
+K64 now has per-CPU scheduling, IPI resched and ring 3 on APs, but this is still a small cooperative SMP kernel:
+
+- **No timer preemption**: a running kernel thread is only switched out when it yields, sleeps, blocks, or when an AP is idle and receives the resched IPI. `gs:[PERCPU_RESCHED]` is set by the IPI handler and counted, but no running thread checks it yet.
+- **One shared runqueue**: no per-CPU runqueues, no CPU affinity and no explicit load balancing; any idle CPU can claim the next ready TCB. `smp` stress executes in each AP's idle loop, so heavy kernel threads running on APs can delay the stress round.
+- **No TLB shootdown**: all CPUs share the same address space and page tables; no per-process page tables and no `fork`. `ring3`/`ring3mt` run demos in that single global user address space (two copies of the program with different user stacks for `ring3mt`), and `ring3_running` allows only one of these commands at a time.
+- **Per-CPU MSRs must be initialized per AP**: `STAR`/`LSTAR`/`SFMASK` are per-CPU; `ksc_init` is called on every AP in the trampoline (missing this made the first AP `syscall` fault with `EXCEPTION #6 ... cs=0`). Any new per-CPU MSR needs the same treatment.
+- **Blind AP bring-up**: no ACPI MADT parsing; APIC IDs 1..8 are probed and bring-up stops at the first timeout (same as the 32-bit kernel).
+- Lock counters are still global, not per-lock; `con_lock` is not reentrant, and `fs_lock` serializes whole filesystem calls rather than individual sector buffers.
+
